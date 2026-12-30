@@ -32,9 +32,21 @@ export interface FnsFixtureHooks {
   beforeRequest?: (request: FnsFixtureRequest, fixture: FnsFixture) => void | Promise<void>;
   afterListPage?: (
     request: FnsFixtureRequest,
-    payload: { list: unknown[]; pager?: { page: number; pageSize: number; totalRows: number } },
+    payload: { list: unknown[] | null; pager?: { page: number; pageSize: number; totalRows: number } },
     fixture: FnsFixture
   ) => void | Promise<void>;
+}
+
+export type FnsEmptyListMode = "array" | "null";
+
+export interface FnsFixtureOptions {
+  vault?: string;
+  token?: string;
+  /**
+   * "array" is the historical fixture shape. "null" reproduces the FNS 3.7.2
+   * REST DTO exercised by the synthetic fixture: empty pages serialize list:null with exact pager.
+   */
+  emptyListMode?: FnsEmptyListMode;
 }
 
 export interface FnsFixtureFailure {
@@ -108,6 +120,7 @@ async function readJson(request: http.IncomingMessage): Promise<Record<string, u
 export class FnsFixture {
   readonly vault: string;
   readonly token: string;
+  readonly emptyListMode: FnsEmptyListMode;
   readonly notes = new Map<string, FnsFixtureNote>();
   readonly files = new Map<string, FnsFixtureFile>();
   readonly requests: FnsFixtureRequest[] = [];
@@ -116,9 +129,10 @@ export class FnsFixture {
   private server: http.Server | null = null;
   private urlString: string | null = null;
 
-  constructor(options: { vault?: string; token?: string } = {}) {
+  constructor(options: FnsFixtureOptions = {}) {
     this.vault = options.vault ?? "callerwiki_synthetic";
     this.token = options.token ?? "synthetic-fns-token-not-a-real-secret-0001";
+    this.emptyListMode = options.emptyListMode ?? "array";
   }
 
   get url(): string {
@@ -263,15 +277,16 @@ export class FnsFixture {
   private listPage(
     entries: Array<Record<string, unknown>>,
     query: URLSearchParams
-  ): { list: Array<Record<string, unknown>>; pager: { page: number; pageSize: number; totalRows: number } } | null {
+  ): { list: Array<Record<string, unknown>> | null; pager: { page: number; pageSize: number; totalRows: number } } | null {
     const page = asInteger(query.get("page"), 1);
     const pageSize = asInteger(query.get("pageSize"), 10);
     if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
       return null;
     }
     const start = (page - 1) * pageSize;
+    const list = entries.slice(start, start + pageSize);
     return {
-      list: entries.slice(start, start + pageSize),
+      list: list.length === 0 && this.emptyListMode === "null" ? null : list,
       pager: { page, pageSize, totalRows: entries.length }
     };
   }

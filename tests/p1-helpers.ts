@@ -1,4 +1,4 @@
-import { FnsFixture } from "../src/fns-fixture.ts";
+import { FnsFixture, type FnsEmptyListMode } from "../src/fns-fixture.ts";
 import { FnsClient, validateFnsConfig } from "../src/fns-client.ts";
 import { FnsSyncCoordinator } from "../src/fns-sync.ts";
 import type { Candidate, Principal } from "../src/types.ts";
@@ -21,8 +21,9 @@ export async function createFnsTestContext(options: {
   pageSize?: number;
   loadFixture?: boolean;
   maxAttachmentBytes?: number;
+  emptyListMode?: FnsEmptyListMode;
 } = {}): Promise<FnsTestContext> {
-  const fixture = new FnsFixture();
+  const fixture = new FnsFixture({ emptyListMode: options.emptyListMode });
   if (options.loadFixture !== false) {
     fixture.loadDirectory(FIXTURE_VAULT);
   }

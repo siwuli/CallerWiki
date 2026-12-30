@@ -12,8 +12,14 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,nodev
+    # Host publication stays loopback-only. CALLERWIKI_ALLOW_NON_LOOPBACK below only
+    # permits the container-internal 0.0.0.0 bind required by Docker port mapping.
+    # Do not change host_ip to 0.0.0.0/:: or add network_mode: host.
     ports:
-      - "127.0.0.1:8787:8787"
+      - target: 8787
+        published: "8787"
+        host_ip: "127.0.0.1"
+        protocol: tcp
     environment:
       NODE_ENV: production
       CALLERWIKI_ALLOW_NON_LOOPBACK: "1"

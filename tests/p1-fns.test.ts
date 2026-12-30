@@ -133,7 +133,9 @@ test("FNS 分页/业务失败与读取期间变更均 fail closed，不把部分
   ctx.fixture.hooks.afterListPage = async (request, payload) => {
     if (request.pathname === "/api/notes" && request.query.get("page") === "2") {
       badPages += 1;
-      payload.list.push(payload.list[0]);
+      if (Array.isArray(payload.list) && payload.list.length > 0) {
+        payload.list.push(payload.list[0]);
+      }
     }
   };
   await assert.rejects(

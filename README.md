@@ -14,6 +14,7 @@ This repository is a sanitized open-source release candidate. The final name, co
 - Read-only stdio MCP tools and a synthetic fixture vault.
 - Owner bootstrap, scrypt-based password storage, hashed bearer tokens, CSRF/Origin/Host checks, and a responsive web UI.
 - Optional FNS 3.7.2 adapter for conditional source writes and consistent snapshots.
+- Empty FNS pages are handled as empty pages; repeated pagination and per-note revision checks detect drift.
 
 ## Quick start
 

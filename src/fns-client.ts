@@ -460,8 +460,14 @@ export class FnsClient {
       const data = toRecord(await this.getJson("/api/notes", { vault: this.config.vault, page, pageSize }));
       const list = data?.list;
       const pager = toRecord(data?.pager);
-      if (!Array.isArray(list) || !pager) {
-        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS /api/notes 缺少 data.list 或 data.pager", 502);
+      if (!pager) {
+        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS /api/notes 缺少 data.pager", 502);
+      }
+      if (list === undefined) {
+        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS /api/notes 缺少 data.list", 502);
+      }
+      if (list !== null && !Array.isArray(list)) {
+        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS /api/notes 的 data.list 类型无效", 502);
       }
       if (
         pager.page !== page ||
@@ -478,18 +484,26 @@ export class FnsClient {
       } else if (expectedTotal !== totalRows) {
         throw new FnsClientError("FNS_PAGINATION_CHANGED", "FNS 分页 totalRows 在读取期间变化", 502);
       }
-      if (totalRows > 0 && list.length === 0) {
-        throw new FnsClientError("FNS_PAGINATION_EMPTY", "FNS 非空分页中出现空页，拒绝作为完整快照", 502);
-      }
-      if (list.length > pageSize) {
-        throw new FnsClientError("FNS_PAGINATION_INVALID", "FNS 单页数量超过 pageSize", 502);
-      }
       const expectedCount =
         totalRows === 0 ? 0 : page < totalPages ? pageSize : totalRows - (totalPages - 1) * pageSize;
-      if (list.length !== expectedCount) {
+      // Real FNS 3.7.2 DTOs serialize an empty page as list:null (including the
+      // page past the claimed last page and a zero-row page 1). Accept only that
+      // exact null shape for a zero-count page; an absent/non-array value or null
+      // where rows are required remains a fail-closed protocol/pagination error.
+      if (list === null && expectedCount !== 0) {
+        throw new FnsClientError("FNS_PAGINATION_INVALID", "FNS 非空分页返回了 null list", 502);
+      }
+      const pageEntries: unknown[] = list === null ? [] : list;
+      if (list !== null && totalRows > 0 && pageEntries.length === 0) {
+        throw new FnsClientError("FNS_PAGINATION_EMPTY", "FNS 非空分页中出现空页，拒绝作为完整快照", 502);
+      }
+      if (pageEntries.length > pageSize) {
+        throw new FnsClientError("FNS_PAGINATION_INVALID", "FNS 单页数量超过 pageSize", 502);
+      }
+      if (pageEntries.length !== expectedCount) {
         throw new FnsClientError("FNS_PAGINATION_INVALID", "FNS 分页数量与 totalRows 不一致", 502);
       }
-      for (const item of list) {
+      for (const item of pageEntries) {
         const entry = normalizeNote(item, false);
         if (seen.has(entry.path)) {
           throw new FnsClientError("FNS_PAGINATION_DUPLICATE", "FNS 分页中出现重复笔记路径", 502);
@@ -504,13 +518,14 @@ export class FnsClient {
       await this.getJson("/api/notes", { vault: this.config.vault, page: totalPages + 1, pageSize })
     );
     const nextPager = toRecord(next?.pager);
+    const nextList = next?.list;
     if (
-      !Array.isArray(next?.list) ||
+      (nextList !== null && !Array.isArray(nextList)) ||
       !nextPager ||
       nextPager.page !== totalPages + 1 ||
       nextPager.pageSize !== pageSize ||
       nextPager.totalRows !== totalRows ||
-      next.list.length !== 0
+      (nextList === null ? 0 : nextList.length) !== 0
     ) {
       throw new FnsClientError("FNS_PAGINATION_INVALID", "FNS 分页边界响应无效", 502);
     }
@@ -531,8 +546,14 @@ export class FnsClient {
       const data = toRecord(await this.getJson("/api/files", { vault: this.config.vault, page, pageSize }));
       const list = data?.list;
       const pager = toRecord(data?.pager);
-      if (!Array.isArray(list) || !pager) {
-        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS /api/files 缺少 data.list 或 data.pager", 502);
+      if (!pager) {
+        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS /api/files 缺少 data.pager", 502);
+      }
+      if (list === undefined) {
+        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS /api/files 缺少 data.list", 502);
+      }
+      if (list !== null && !Array.isArray(list)) {
+        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS /api/files 的 data.list 类型无效", 502);
       }
       if (
         pager.page !== page ||
@@ -549,18 +570,22 @@ export class FnsClient {
       } else if (expectedTotal !== totalRows) {
         throw new FnsClientError("FNS_PAGINATION_CHANGED", "FNS 附件分页 totalRows 在读取期间变化", 502);
       }
-      if (totalRows > 0 && list.length === 0) {
-        throw new FnsClientError("FNS_PAGINATION_EMPTY", "FNS 附件分页中出现空页，拒绝作为完整快照", 502);
-      }
-      if (list.length > pageSize) {
-        throw new FnsClientError("FNS_PAGINATION_INVALID", "FNS 附件单页数量超过 pageSize", 502);
-      }
       const expectedCount =
         totalRows === 0 ? 0 : page < totalPages ? pageSize : totalRows - (totalPages - 1) * pageSize;
-      if (list.length !== expectedCount) {
+      if (list === null && expectedCount !== 0) {
+        throw new FnsClientError("FNS_PAGINATION_INVALID", "FNS 非空附件分页返回了 null list", 502);
+      }
+      const pageEntries: unknown[] = list === null ? [] : list;
+      if (list !== null && totalRows > 0 && pageEntries.length === 0) {
+        throw new FnsClientError("FNS_PAGINATION_EMPTY", "FNS 附件分页中出现空页，拒绝作为完整快照", 502);
+      }
+      if (pageEntries.length > pageSize) {
+        throw new FnsClientError("FNS_PAGINATION_INVALID", "FNS 附件单页数量超过 pageSize", 502);
+      }
+      if (pageEntries.length !== expectedCount) {
         throw new FnsClientError("FNS_PAGINATION_INVALID", "FNS 附件分页数量与 totalRows 不一致", 502);
       }
-      for (const item of list) {
+      for (const item of pageEntries) {
         const entry = normalizeFileEntry(item);
         if (seen.has(entry.path)) {
           throw new FnsClientError("FNS_PAGINATION_DUPLICATE", "FNS 分页中出现重复附件路径", 502);
@@ -574,13 +599,14 @@ export class FnsClient {
       await this.getJson("/api/files", { vault: this.config.vault, page: totalPages + 1, pageSize })
     );
     const nextPager = toRecord(next?.pager);
+    const nextList = next?.list;
     if (
-      !Array.isArray(next?.list) ||
+      (nextList !== null && !Array.isArray(nextList)) ||
       !nextPager ||
       nextPager.page !== totalPages + 1 ||
       nextPager.pageSize !== pageSize ||
       nextPager.totalRows !== totalRows ||
-      next.list.length !== 0
+      (nextList === null ? 0 : nextList.length) !== 0
     ) {
       throw new FnsClientError("FNS_PAGINATION_INVALID", "FNS 附件分页边界响应无效", 502);
     }
