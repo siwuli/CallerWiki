@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "description": "20 道标注查询问题。基线状态：seed 12 篇虚构 Markdown、compile 生成候选、reviewer 审核通过全部未隔离候选、撤回 aurora.notice.channel。期望以稳定锚点 key 标注，避免将 mock 生成的 itemId 写死。",
+  "queries": [
+    {
+      "id": "q-01",
+      "principal": "alpha-reader",
+      "query": "晨星网关默认端口",
+      "appliesTo": { "product": "aurora", "region": "north" },
+      "expected": {
+        "topKey": "aurora.gateway.default-port",
+        "keysInclude": ["aurora.gateway.default-port"],
+        "keysExclude": ["beacon.monitor.interval", "cobalt.lab.sample"]
+      }
+    },
+    {
+      "id": "q-02",
+      "principal": "alpha-reader",
+      "query": "默认端口",
+      "expected": {
+        "topKey": "aurora.gateway.default-port",
+        "keysInclude": ["aurora.gateway.default-port"],
+        "keysExclude": ["aurora.secret.fake-token"]
+      }
+    },
+    {
+      "id": "q-03",
+      "principal": "alpha-reader",
+      "query": "轮换密钥",
+      "expected": {
+        "topKey": "aurora.gateway.rotate",
+        "keysInclude": ["aurora.gateway.rotate"],
+        "keysExclude": ["aurora.secret.fake-token"]
+      }
+    },
+    {
+      "id": "q-04",
+      "principal": "alpha-reader",
+      "query": "占位令牌",
+      "expected": {
+        "empty": true,
+        "keysInclude": [],
+        "keysExclude": ["aurora.secret.fake-token"]
+      }
+    },
+    {
+      "id": "q-05",
+      "principal": "alpha-reader",
+      "query": "青禾账本 保留",
+      "expected": {
+        "topKey": "aurora.ledger.retention",
+        "keysInclude": ["aurora.ledger.retention"],
+        "keysExclude": ["cobalt.lab.sample"]
+      }
+    },
+    {
+      "id": "q-06",
+      "principal": "alpha-reader",
+      "query": "审计日志保留多少天",
+      "expected": {
+        "topKey": "aurora.ledger.retention",
+        "keysInclude": ["aurora.ledger.retention"],
+        "keysExclude": ["cobalt.lab.sample"]
+      }
+    },
+    {
+      "id": "q-07",
+      "principal": "alpha-reader",
+      "query": "发布流程",
+      "appliesTo": { "product": "aurora", "region": "north" },
+      "expected": {
+        "topKey": "aurora.release.steps",
+        "keysInclude": ["aurora.release.steps"],
+        "keysExclude": ["beacon.release.steps"]
+      }
+    },
+    {
+      "id": "q-08",
+      "principal": "beta-reader",
+      "query": "发布流程",
+      "appliesTo": { "product": "beacon", "region": "south" },
+      "expected": {
+        "topKey": "beacon.release.steps",
+        "keysInclude": ["beacon.release.steps"],
+        "keysExclude": ["aurora.release.steps"]
+      }
+    },
+    {
+      "id": "q-09",
+      "principal": "beta-reader",
+      "query": "发布流程",
+      "expected": {
+        "keysInclude": ["beacon.release.steps"],
+        "keysExclude": ["aurora.release.steps"]
+      }
+    },
+    {
+      "id": "q-10",
+      "principal": "alpha-reader",
+      "query": "发布流程",
+      "expected": {
+        "keysInclude": ["aurora.release.steps"],
+        "keysExclude": ["beacon.release.steps"]
+      }
+    },
+    {
+      "id": "q-11",
+      "principal": "admin-reviewer",
+      "query": "发布流程",
+      "expected": {
+        "keysInclude": ["aurora.release.steps", "beacon.release.steps"],
+        "keysExclude": []
+      }
+    },
+    {
+      "id": "q-12",
+      "principal": "alpha-reader",
+      "query": "备份窗口",
+      "expected": {
+        "topKey": "aurora.backup.window",
+        "keysInclude": ["aurora.backup.window"],
+        "keysExclude": ["cobalt.lab.sample"]
+      }
+    },
+    {
+      "id": "q-13",
+      "principal": "beta-reader",
+      "query": "备份策略 保留",
+      "expected": {
+        "topKey": "aurora.backup.retention",
+        "keysInclude": ["aurora.backup.retention"],
+        "keysExclude": ["cobalt.lab.sample"]
+      }
+    },
+    {
+      "id": "q-14",
+      "principal": "gamma-reader",
+      "query": "钴蓝 样本",
+      "expected": {
+        "keysInclude": ["cobalt.lab.sample", "cobalt.lab.cleanup"],
+        "keysExclude": ["aurora.backup.window"]
+      }
+    },
+    {
+      "id": "q-15",
+      "principal": "alpha-reader",
+      "query": "钴蓝 样本",
+      "expected": {
+        "empty": true,
+        "keysInclude": [],
+        "keysExclude": ["cobalt.lab.sample", "cobalt.lab.cleanup"]
+      }
+    },
+    {
+      "id": "q-16",
+      "principal": "beta-reader",
+      "query": "值班交接",
+      "expected": {
+        "topKey": "common.oncall.handover",
+        "keysInclude": ["common.oncall.handover"],
+        "keysExclude": ["cobalt.lab.sample"]
+      }
+    },
+    {
+      "id": "q-17",
+      "principal": "alpha-reader",
+      "query": "一级告警",
+      "expected": {
+        "topKey": "common.oncall.escalate",
+        "keysInclude": ["common.oncall.escalate"],
+        "keysExclude": ["common.oncall.handover"]
+      }
+    },
+    {
+      "id": "q-18",
+      "principal": "alpha-reader",
+      "query": "发布通知",
+      "expected": {
+        "empty": true,
+        "keysInclude": [],
+        "keysExclude": ["aurora.notice.channel"]
+      }
+    },
+    {
+      "id": "q-19",
+      "principal": "alpha-reader",
+      "query": "周会纪要",
+      "expected": {
+        "keysInclude": ["common.meeting.cadence", "common.meeting.notes"],
+        "keysExclude": ["cobalt.lab.sample"]
+      }
+    },
+    {
+      "id": "q-20",
+      "principal": "alpha-reader",
+      "query": "回退",
+      "appliesTo": { "product": "aurora", "region": "north" },
+      "expected": {
+        "topKey": "aurora.changelog.rollback",
+        "keysInclude": ["aurora.changelog.rollback"],
+        "keysExclude": ["cobalt.lab.sample"]
+      }
+    }
+  ]
+}

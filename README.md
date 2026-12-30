@@ -1,0 +1,53 @@
+# CallerWiki
+
+CallerWiki is a working project name for an evidence-first, self-hosted wiki. It keeps human-authored Markdown and derived knowledge separate: sources have stable IDs and immutable revisions, while generated or proposed knowledge stays pending until it is backed by verifiable citations and explicitly reviewed.
+
+This early milestone uses a deterministic mock compiler and synthetic principals; production authentication and FNS sync are not part of it yet.
+
+This repository is a sanitized open-source release candidate. The final name, copyright holder, and license require maintainer confirmation before publication.
+
+## Current capabilities
+
+- Stable Markdown document IDs with immutable revisions and conflict detection.
+- Layered knowledge: human-authored sources, pending candidates, versioned published items, and withdrawal tombstones.
+- Scope checks and evidence-bound review; a deterministic mock compiler for offline demos.
+- Read-only stdio MCP tools and a synthetic fixture vault.
+
+## Quick start
+
+Requirements: Node.js 24 or newer and Git. The core runtime has no third-party npm dependencies.
+
+```sh
+npm run seed
+npm run compile
+npm run start
+```
+
+The demo commands use only the synthetic vault in `fixtures/demo-vault`. They write runtime state below `runtime/`, which is ignored by Git. Open `http://127.0.0.1:8787` after starting the demo server.
+
+```sh
+npm test
+```
+
+The default test command runs locally without real accounts, real credentials, external model calls, or private services.
+
+## Security model
+
+- The core test suite uses only loopback services, synthetic identities, and synthetic data.
+- No real user data, local secrets, logs, screenshots, or environment files are committed.
+- Published knowledge remains evidence-bound and versioned; stale candidates cannot bypass review.
+- Withdrawals create tombstones and do not resurrect prior content from version history.
+
+Demo principals and `--mode demo` are loopback-only development tools. They must not be used as production authentication. Read [the architecture guide](docs/architecture.md) and [the security policy](SECURITY.md) before exposing an instance beyond a trusted host.
+
+## Documentation
+
+- [Architecture and data model](docs/architecture.md)
+- [Changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+## License
+
+Original source in this release candidate is offered under the MIT License in [LICENSE](LICENSE). This is a packaging recommendation, not a legal clearance. Third-party components, services, and upstream projects retain their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before distributing a build or enabling an optional integration.
