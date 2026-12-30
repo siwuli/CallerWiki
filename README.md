@@ -12,6 +12,8 @@ This repository is a sanitized open-source release candidate. The final name, co
 - Layered knowledge: human-authored sources, pending candidates, versioned published items, and withdrawal tombstones.
 - Scope checks and evidence-bound review; a deterministic mock compiler for offline demos.
 - Read-only stdio MCP tools and a synthetic fixture vault.
+- Owner bootstrap, scrypt-based password storage, hashed bearer tokens, CSRF/Origin/Host checks, and a responsive web UI.
+- Optional FNS 3.7.2 adapter for conditional source writes and consistent snapshots.
 
 ## Quick start
 
@@ -37,12 +39,15 @@ The default test command runs locally without real accounts, real credentials, e
 - No real user data, local secrets, logs, screenshots, or environment files are committed.
 - Published knowledge remains evidence-bound and versioned; stale candidates cannot bypass review.
 - Withdrawals create tombstones and do not resurrect prior content from version history.
+- Production mode fails closed without an initialized owner and a valid private FNS configuration.
+- Secrets come from the runtime environment or owner-only files; repository examples contain no usable credentials.
 
 Demo principals and `--mode demo` are loopback-only development tools. They must not be used as production authentication. Read [the architecture guide](docs/architecture.md) and [the security policy](SECURITY.md) before exposing an instance beyond a trusted host.
 
 ## Documentation
 
 - [Architecture and data model](docs/architecture.md)
+- [FNS integration and token handling](docs/fns-operations.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)

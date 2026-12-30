@@ -1,0 +1,64 @@
+name: callerwiki
+
+# 默认只把服务发布到宿主机回环。容器内 0.0.0.0 仅用于 compose 网络中的端口映射。
+# Loopback-only deployment template. Review and adapt it for your host.
+services:
+  callerwiki:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: callerwiki:0.2.0
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      NODE_ENV: production
+      CALLERWIKI_ALLOW_NON_LOOPBACK: "1"
+      CALLERWIKI_FNS_URL: ${CALLERWIKI_FNS_URL:?set a private FNS URL in deploy/.env}
+      CALLERWIKI_FNS_VAULT: ${CALLERWIKI_FNS_VAULT:?set one explicit vault in deploy/.env}
+      CALLERWIKI_FNS_TOKEN_FILE: /run/secrets/fns_token
+      CALLERWIKI_BOOTSTRAP_PASSWORD_FILE: /run/secrets/bootstrap_password
+      CALLERWIKI_ALLOWED_HOSTS: ${CALLERWIKI_ALLOWED_HOSTS:-127.0.0.1:8787,localhost:8787}
+      CALLERWIKI_ALLOWED_ORIGINS: ${CALLERWIKI_ALLOWED_ORIGINS:-http://127.0.0.1:8787,http://localhost:8787}
+      CALLERWIKI_SECURE_COOKIES: ${CALLERWIKI_SECURE_COOKIES:-0}
+    volumes:
+      - callerwiki-data:/data
+    secrets:
+      - fns_token
+      - bootstrap_password
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    networks:
+      - callerwiki-internal
+
+volumes:
+  callerwiki-data:
+
+networks:
+  callerwiki-internal:
+    driver: bridge
+
+secrets:
+  fns_token:
+    file: ${CALLERWIKI_SECRETS_DIR:-./secrets}/fns_token
+  bootstrap_password:
+    file: ${CALLERWIKI_SECRETS_DIR:-./secrets}/bootstrap_password

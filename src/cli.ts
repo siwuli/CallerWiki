@@ -1,9 +1,16 @@
+import fs from "node:fs";
+import path from "node:path";
 import { CallerWikiError, ValidationError, toErrorPayload } from "./errors.ts";
 import { startHttpServer } from "./http-server.ts";
+import { startP1HttpServer } from "./http-p1.ts";
 import { runMcpStdio } from "./mcp.ts";
 import { getDemoPrincipal } from "./principals.ts";
 import { CallerWikiService } from "./service.ts";
 import { FileStorageAdapter } from "./storage.ts";
+import { AuthService, readBootstrapPassword } from "./auth.ts";
+import { FnsClient, fnsConfigFromEnv, validateFnsConfig } from "./fns-client.ts";
+import { FnsFixture } from "./fns-fixture.ts";
+import { FnsSyncCoordinator } from "./fns-sync.ts";
 import type { AppliesTo, CandidateStatus, Principal } from "./types.ts";
 
 export interface CliIo {
@@ -11,7 +18,7 @@ export interface CliIo {
   stderr: { write(text: string): unknown };
 }
 
-const USAGE = `CallerWiki Wiki P0 CLI（零运行时依赖，Node.js 24+）
+const USAGE = `CallerWiki Wiki P1 CLI（零运行时依赖，Node.js 24+）
 
 用法：
   node src/server.ts seed --fixtures <dir> --data <dir>
@@ -24,18 +31,24 @@ const USAGE = `CallerWiki Wiki P0 CLI（零运行时依赖，Node.js 24+）
   node src/server.ts get --data <dir> --principal <demo-id> --item <item-id>
   node src/server.ts related --data <dir> --principal <demo-id> --item <item-id> [--appliesTo ...] [--include-stale]
   node src/server.ts locator --data <dir> --principal <demo-id> --locator <callerwiki://source/...>
-  node src/server.ts serve --data <dir> [--host 127.0.0.1] [--port 8787]
-  node src/server.ts mcp --data <dir> --principal <demo-id>
+  node src/server.ts fns-sync --data <dir>       # FNS URL/vault/token 只从环境/secret file 读取
+  node src/server.ts auth-bootstrap --data <dir> --username owner --scopes team:alpha,team:beta
+  node src/server.ts auth-token --data <dir> --username owner --label <text> [--capabilities ...] [--scopes ...]
+  node src/server.ts serve --data <dir> [--mode production|demo] [--host 127.0.0.1] [--port 8787]
+  node src/server.ts preview --fixtures fixtures/demo-vault --data runtime/p1-preview [--port 8788] [--reset]
+  node src/server.ts mcp --data <dir> --principal <demo-id> [--p1]
+  node src/server.ts mcp --data <dir> --token-env CALLERWIKI_MCP_TOKEN
 
-演示身份：alpha-reader / beta-reader / gamma-reader / admin-reviewer。
-注意：P0 演示身份不是生产认证；编译引擎是确定性 mock，不调用任何模型。`;
+演示身份：alpha-reader / beta-reader / gamma-reader / admin-reviewer（仅 --mode demo / preview 的 loopback 合成身份）。
+生产 serve 默认 fail closed：需要已有本地 owner、FNS 权威来源与内部私有 URL；不接受 x-demo-principal。
+密码/token 只从环境变量或 secret file 读取；P1 编译引擎仍是确定性 mock（deterministic-mock-v1），不调用任何模型。`;
 
 function parseFlags(args: string[]): { flags: Map<string, string>; booleans: Set<string> } {
   const flags = new Map<string, string>();
   const booleans = new Set<string>();
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] as string;
-    if (arg === "--include-stale" || arg === "--help" || arg === "-h") {
+    if (arg === "--include-stale" || arg === "--help" || arg === "-h" || arg === "--p1" || arg === "--reset") {
       booleans.add(arg);
       continue;
     }
@@ -111,11 +124,27 @@ async function openService(dataDir: string): Promise<CallerWikiService> {
   return service;
 }
 
+function csvFlag(value: string | undefined): string[] {
+  return (value ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function openFnsCoordinator(service: CallerWikiService, env: Record<string, string | undefined>): FnsSyncCoordinator {
+  const config = fnsConfigFromEnv(env);
+  return new FnsSyncCoordinator(service, new FnsClient(config));
+}
+
 function printJson(io: CliIo, value: unknown): void {
   io.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
-export async function runCli(argv: string[], io: CliIo = { stdout: process.stdout, stderr: process.stderr }): Promise<number> {
+export async function runCli(
+  argv: string[],
+  io: CliIo = { stdout: process.stdout, stderr: process.stderr },
+  env: Record<string, string | undefined> = process.env
+): Promise<number> {
   try {
     const args = [...argv];
     const command = args.shift();
@@ -136,6 +165,43 @@ export async function runCli(argv: string[], io: CliIo = { stdout: process.stdou
     if (command === "compile") {
       const service = await openService(requireFlag(flags, "data"));
       printJson(io, await service.compileCandidates());
+      return 0;
+    }
+    if (command === "fns-sync") {
+      const service = await openService(requireFlag(flags, "data"));
+      const sync = openFnsCoordinator(service, env);
+      const report = await sync.sync();
+      printJson(io, report);
+      return 0;
+    }
+    if (command === "auth-bootstrap") {
+      const service = await openService(requireFlag(flags, "data"));
+      const auth = new AuthService(service.adapter);
+      const user = await auth.bootstrapOwner({
+        username: flags.get("username") ?? "owner",
+        displayName: flags.get("name") ?? "本地所有者",
+        password: readBootstrapPassword(env),
+        dataScopes: csvFlag(requireFlag(flags, "scopes"))
+      });
+      printJson(io, user);
+      return 0;
+    }
+    if (command === "auth-token") {
+      const service = await openService(requireFlag(flags, "data"));
+      const auth = new AuthService(service.adapter);
+      const username = requireFlag(flags, "username");
+      const password = readBootstrapPassword(env, {
+        valueKey: "CALLERWIKI_AUTH_PASSWORD",
+        fileKey: "CALLERWIKI_AUTH_PASSWORD_FILE"
+      });
+      const login = await auth.login(username, password, "local-cli");
+      await auth.revokeSession(login.sessionToken);
+      const issued = await auth.issueApiToken(login.context, {
+        label: flags.get("label") ?? "只读客户端",
+        capabilities: csvFlag(flags.get("capabilities") ?? "knowledge:read"),
+        dataScopes: csvFlag(requireFlag(flags, "scopes"))
+      });
+      printJson(io, issued);
       return 0;
     }
     if (command === "candidates") {
@@ -202,16 +268,114 @@ export async function runCli(argv: string[], io: CliIo = { stdout: process.stdou
     }
     if (command === "serve") {
       const service = await openService(requireFlag(flags, "data"));
+      const mode = flags.get("mode") ?? "production";
       const host = flags.get("host") ?? "127.0.0.1";
       const port = Number(flags.get("port") ?? "8787");
-      const started = await startHttpServer(service, { host, port });
-      io.stdout.write(`CallerWiki P0 服务已启动（仅回环）：${started.url}\n`);
+      if (mode === "demo") {
+        const started = await startHttpServer(service, { host, port });
+        io.stdout.write(`CallerWiki P0 合成演示已启动（仅回环，x-demo-principal 仅在此模式有效）：${started.url}\n`);
+        return 0;
+      }
+      if (mode !== "production") {
+        throw new ValidationError("--mode 只允许 production 或 demo");
+      }
+      const auth = new AuthService(service.adapter);
+      const sync = openFnsCoordinator(service, env);
+      // If the first sync cannot be confirmed, the service still starts with an explicit
+      // error status and the previous complete snapshot; it never serves a partial page set.
+      try {
+        await sync.sync();
+      } catch (error) {
+        const safe = error instanceof CallerWikiError ? error.code : "FNS_SYNC_FAILED";
+        io.stderr.write(`[callerwiki] 启动时 FNS 同步失败（${safe}），服务将以显式错误状态启动并保留上一完整快照\n`);
+      }
+      const started = await startP1HttpServer(service, {
+        mode: "production",
+        auth,
+        fns: sync,
+        host,
+        port,
+        secureCookies: env.CALLERWIKI_SECURE_COOKIES === "1",
+        allowNonLoopback: env.CALLERWIKI_ALLOW_NON_LOOPBACK === "1",
+        allowedHosts: csvFlag(env.CALLERWIKI_ALLOWED_HOSTS),
+        allowedOrigins: csvFlag(env.CALLERWIKI_ALLOWED_ORIGINS)
+      });
+      io.stdout.write(`CallerWiki P1 服务已启动（${mode}）：${started.url}\n`);
+      return 0;
+    }
+    if (command === "preview") {
+      const dataDir = path.resolve(requireFlag(flags, "data"));
+      const cwd = path.resolve(".");
+      if (dataDir === cwd || dataDir === path.parse(dataDir).root) {
+        throw new ValidationError("拒绝将项目根目录或盘符根目录用作预览数据目录");
+      }
+      if (booleans.has("--reset")) {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+      const fixture = new FnsFixture();
+      fixture.loadDirectory(requireFlag(flags, "fixtures"));
+      await fixture.start();
+      const service = await openService(dataDir);
+      const client = new FnsClient(
+        validateFnsConfig({
+          baseUrl: fixture.url,
+          vault: fixture.vault,
+          token: fixture.token,
+          pageSize: 5
+        })
+      );
+      const sync = new FnsSyncCoordinator(service, client);
+      await sync.sync();
+      await service.compileCandidates();
+      const admin = getDemoPrincipal("admin-reviewer");
+      if (!admin) {
+        throw new ValidationError("缺少内置合成 reviewer 身份");
+      }
+      for (const candidate of await service.listCandidates(admin, "pending")) {
+        if (!candidate.quarantined) {
+          await service.approveCandidate(admin, candidate.id, "合成本地预览自动通过");
+        }
+      }
+      const host = flags.get("host") ?? "127.0.0.1";
+      const port = Number(flags.get("port") ?? "8788");
+      const started = await startP1HttpServer(service, {
+        mode: "demo",
+        fns: sync,
+        host,
+        port
+      });
+      printJson(io, {
+        mode: "demo",
+        synthetic: true,
+        url: started.url,
+        notes: fixture.notes.size,
+        attachments: fixture.files.size,
+        message: "仅 loopback 合成预览；页面切换身份使用 x-demo-principal，绝不是正式认证。"
+      });
       return 0;
     }
     if (command === "mcp") {
       const service = await openService(requireFlag(flags, "data"));
-      const principal = requirePrincipal(flags);
-      await runMcpStdio(service, principal);
+      const p1 = booleans.has("--p1");
+      const tokenEnv = flags.get("token-env");
+      if (tokenEnv) {
+        const rawToken = env[tokenEnv]?.trim() ?? "";
+        if (!rawToken) {
+          throw new ValidationError(`环境变量 ${tokenEnv} 中没有 API token`);
+        }
+        const auth = new AuthService(service.adapter);
+        const context = await auth.authenticateBearer(rawToken);
+        if (!context) {
+          throw new CallerWikiError("UNAUTHENTICATED", "MCP token 无效、已撤销或其账户停用", 401);
+        }
+        if (!context.capabilities.has("knowledge:read")) {
+          throw new CallerWikiError("FORBIDDEN", "MCP token 缺少 knowledge:read", 403);
+        }
+        await runMcpStdio(service, context.principal, { p1: true });
+      } else {
+        const principal = requirePrincipal(flags);
+        await runMcpStdio(service, principal, { p1 });
+      }
       return 0;
     }
     io.stderr.write(`未知命令：${command}\n${USAGE}\n`);

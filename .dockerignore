@@ -1,0 +1,14 @@
+.git
+.reference
+runtime
+data
+coverage
+node_modules
+.venv
+tests/.tmp
+deploy/secrets
+.env
+.env.*
+*.log
+*.tmp
+*.bak

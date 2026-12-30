@@ -46,6 +46,68 @@ export interface SaveDocumentInput {
   content: string;
 }
 
+export interface FnsCommitNote {
+  path: string;
+  raw: string;
+  fnsRevision: number;
+  fnsPathHash: string | null;
+}
+
+export interface FnsCommitFile {
+  name: string;
+  data: Buffer;
+  mime: string;
+}
+
+export interface FnsCommitInput {
+  notes: FnsCommitNote[];
+  attachments: FnsCommitFile[];
+  snapshotFingerprint: string;
+}
+
+export interface FnsCommitReport {
+  reconcile: ReconcileReport;
+  revokedItemIds: string[];
+  sourceMeta: Record<string, SourceSyncMeta>;
+}
+
+export interface SourceSyncMeta {
+  docId: string;
+  fnsPath: string;
+  fnsPathHash: string | null;
+  fnsRevision: number;
+  syncedAt: string;
+}
+
+export interface AttachmentBlob {
+  sha256: string;
+  name: string;
+  mime: string;
+  size: number;
+  base64: string;
+}
+
+export interface DocRevisionSummary {
+  revision: number;
+  path: string;
+  present: boolean;
+  title: string;
+  createdAt: string;
+  change: SourceSnapshot["change"] | null;
+}
+
+export interface ContextPack {
+  query: string;
+  generatedAt: string;
+  appliesTo: AppliesTo | null;
+  includeStale: boolean;
+  results: PublicItem[];
+  related: RelatedResult[];
+  total: number;
+  excludedStaleCount: number;
+  warnings: string[];
+}
+
 export interface HumanDocument {
   docId: string;
   revision: number;
@@ -146,20 +208,86 @@ export class CallerWikiService {
     );
   }
 
-  private async parseSourceWithAttachments(raw: string): Promise<{
+  private async parseSourceWithAttachments(
+    raw: string,
+    attachmentOverride?: Map<string, { data: Buffer; mime: string }>
+  ): Promise<{
     parsed: ReturnType<typeof parseMarkdownSource>;
     attachments: AttachmentRef[];
   }> {
     const parsed = parseMarkdownSource(raw);
     const attachments: AttachmentRef[] = [];
     for (const name of parsed.frontmatter.attachments) {
-      const content = await this.adapter.readText(`vault/attachments/${name}`);
-      if (content === null) {
-        throw new ValidationError(`附件不存在：attachments/${name}`);
+      const override = attachmentOverride?.get(name);
+      let data: Buffer;
+      let mime: string;
+      if (override) {
+        data = override.data;
+        mime = override.mime;
+      } else {
+        const content = await this.adapter.readText(`vault/attachments/${name}`);
+        if (content !== null) {
+          data = Buffer.from(content, "utf8");
+          mime = name.toLowerCase().endsWith(".csv")
+            ? "text/csv"
+            : name.toLowerCase().endsWith(".svg")
+              ? "image/svg+xml"
+              : "text/plain";
+        } else {
+          const index = await this.adapter.getRecord<{ sha256: string; mime: string; size: number }>(
+            "attachmentIndex",
+            name
+          );
+          const blobRecord = index
+            ? await this.adapter.getRecord<AttachmentBlob>("attachmentBlobs", index.value.sha256)
+            : null;
+          if (!blobRecord) {
+            throw new ValidationError(`附件不存在：attachments/${name}`);
+          }
+          data = Buffer.from(blobRecord.value.base64, "base64");
+          mime = blobRecord.value.mime;
+        }
       }
-      attachments.push({ name, sha256: sha256Hex(content) });
+      const sha256 = await this.storeAttachmentBlob(data, name, mime);
+      attachments.push({ name, sha256 });
     }
     return { parsed, attachments };
+  }
+
+  private async storeAttachmentBlob(data: Buffer, name: string, mime: string): Promise<string> {
+    const hash = sha256Hex(data);
+    const existing = await this.adapter.getRecord<AttachmentBlob>("attachmentBlobs", hash);
+    if (existing) {
+      return hash;
+    }
+    const blob: AttachmentBlob = {
+      sha256: hash,
+      name,
+      mime,
+      size: data.byteLength,
+      base64: data.toString("base64")
+    };
+    await this.adapter.putRecord("attachmentBlobs", hash, blob, null).catch(async (error: unknown) => {
+      if (error instanceof ConflictError) {
+        return this.adapter.getRecord<AttachmentBlob>("attachmentBlobs", hash);
+      }
+      throw error;
+    });
+    return hash;
+  }
+
+  private async indexAttachment(name: string, data: Buffer, mime: string): Promise<void> {
+    const sha256 = await this.storeAttachmentBlob(data, name, mime);
+    const existing = await this.adapter.getRecord<{ sha256: string; mime: string; size: number }>(
+      "attachmentIndex",
+      name
+    );
+    await this.adapter.putRecord(
+      "attachmentIndex",
+      name,
+      { sha256, mime, size: data.byteLength },
+      existing?.revision ?? null
+    );
   }
 
   private async putSnapshot(snapshot: SourceSnapshot): Promise<void> {
@@ -241,7 +369,12 @@ export class CallerWikiService {
   }
 
   async reconcileSources(): Promise<ReconcileReport> {
-    return this.adapter.withLock("sources", async () => {
+    return this.adapter.withLock("sources", async () => this.reconcileSourcesLocked());
+  }
+
+  private async reconcileSourcesLocked(
+    attachmentOverride?: Map<string, { data: Buffer; mime: string }>
+  ): Promise<ReconcileReport> {
       const report: ReconcileReport = {
         scanned: 0,
         created: 0,
@@ -267,7 +400,7 @@ export class CallerWikiService {
       const errorPaths = new Set<string>();
       for (const file of files) {
         try {
-          const { parsed, attachments } = await this.parseSourceWithAttachments(file.text);
+          const { parsed, attachments } = await this.parseSourceWithAttachments(file.text, attachmentOverride);
           parsedFiles.push({
             key: file.key,
             raw: parsed.raw,
@@ -426,7 +559,266 @@ export class CallerWikiService {
         report.deleted += 1;
       }
       return report;
+  }
+
+  /**
+   * Replaces the human-readable offline mirror with one already validated complete FNS
+   * snapshot, reconciles stable Markdown IDs, and immediately withdraws knowledge that
+   * depended on a deleted note or an access scope that was downgraded. This method is
+   * never used as a second write target: FNS remains authoritative and this mirror is
+   * only the immutable-snapshot input for the governance chain.
+   */
+  async commitFnsSnapshot(input: FnsCommitInput): Promise<FnsCommitReport> {
+    return this.adapter.withLock("sources", async () => {
+      const seen = new Set<string>();
+      for (const note of input.notes) {
+        if (seen.has(note.path)) {
+          throw new ConflictError("FNS_SNAPSHOT_INVALID", "FNS 快照包含重复笔记路径，已拒绝提交", {
+            path: note.path
+          });
+        }
+        seen.add(note.path);
+        if (
+          !note.path.toLowerCase().endsWith(".md") ||
+          note.path.startsWith("/") ||
+          note.path.split("/").some((segment) => segment === ".." || segment === "." || segment === "")
+        ) {
+          throw new ConflictError("FNS_SNAPSHOT_INVALID", "FNS 快照路径不合法，已拒绝提交", { path: note.path });
+        }
+      }
+      const now = this.now();
+      const override = new Map<string, { data: Buffer; mime: string }>();
+      for (const attachment of input.attachments) {
+        await this.indexAttachment(attachment.name, attachment.data, attachment.mime);
+        override.set(attachment.name, { data: attachment.data, mime: attachment.mime });
+      }
+      const oldTexts = await this.adapter.listText("vault/");
+      let reconcile: ReconcileReport;
+      try {
+        for (const old of oldTexts) {
+          await this.adapter.removeText(old.key);
+        }
+        for (const note of [...input.notes].sort((left, right) => left.path.localeCompare(right.path))) {
+          await this.adapter.writeTextAtomic(`vault/${note.path}`, note.raw);
+        }
+        reconcile = await this.reconcileSourcesLocked(override);
+        if (reconcile.errors.length > 0 || reconcile.conflicts.length > 0) {
+          throw new ConflictError("FNS_SNAPSHOT_NEEDS_REPAIR", "FNS 快照存在缺失/重复稳定 ID 或非法来源，已拒绝部分提交", {
+            errors: reconcile.errors,
+            conflicts: reconcile.conflicts
+          });
+        }
+      } catch (error) {
+        const current = await this.adapter.listText("vault/");
+        for (const file of current) {
+          await this.adapter.removeText(file.key);
+        }
+        for (const old of oldTexts) {
+          await this.adapter.writeTextAtomic(old.key, old.text);
+        }
+        throw error;
+      }
+
+      const sourceMeta: Record<string, SourceSyncMeta> = {};
+      for (const note of input.notes) {
+        const docId = parseMarkdownSource(note.raw).frontmatter.id;
+        const value: SourceSyncMeta = {
+          docId,
+          fnsPath: note.path,
+          fnsPathHash: note.fnsPathHash,
+          fnsRevision: note.fnsRevision,
+          syncedAt: now
+        };
+        const existing = await this.adapter.getRecord<SourceSyncMeta>("sourceMeta", docId);
+        await this.adapter.putRecord("sourceMeta", docId, value, existing?.revision ?? null);
+        sourceMeta[docId] = value;
+      }
+      const revokedItemIds = await this.withdrawInvalidatedItems(
+        "FNS 来源删除或访问范围降权；发布内容已立即失效"
+      );
+      await this.adapter.putRecord(
+        "fnsSnapshots",
+        "latest",
+        {
+          fingerprint: input.snapshotFingerprint,
+          committedAt: now,
+          notes: input.notes.length,
+          attachments: input.attachments.length,
+          revokedItemIds
+        },
+        (await this.adapter.getRecord("fnsSnapshots", "latest"))?.revision ?? null
+      );
+      return { reconcile, revokedItemIds, sourceMeta };
     });
+  }
+
+  async getSourceSyncMeta(docId: string): Promise<SourceSyncMeta | null> {
+    return (await this.adapter.getRecord<SourceSyncMeta>("sourceMeta", docId))?.value ?? null;
+  }
+
+  private async withdrawInvalidatedItems(reason: string): Promise<string[]> {
+    return this.adapter.withLock("knowledge-write", async () => {
+      const items = await this.listCurrentItems();
+      const withdrawnIds: string[] = [];
+      const now = this.now();
+      for (const item of items) {
+        if (item.status !== "published") {
+          continue;
+        }
+        let invalidated = false;
+        for (const evidence of item.evidence) {
+          const latest = await this.getLatestSnapshot(evidence.docId);
+          if (!latest || !latest.present) {
+            invalidated = true;
+            break;
+          }
+          // A downgrade removes at least one scope that the published knowledge
+          // inherited. Expansion alone does not revoke anything.
+          if (item.access.some((scope) => !latest.access.includes(scope))) {
+            invalidated = true;
+            break;
+          }
+        }
+        if (!invalidated) {
+          continue;
+        }
+        const record = await this.adapter.getRecord<KnowledgeItem>("items", item.itemId);
+        if (!record || record.value.status !== "published") {
+          continue;
+        }
+        const current = record.value;
+        const version = current.version + 1;
+        const withdrawn: KnowledgeItem = {
+          itemId: current.itemId,
+          key: current.key,
+          kind: current.kind,
+          title: current.title,
+          statement: "",
+          appliesTo: current.appliesTo,
+          access: current.access,
+          ...(current.fromKey ? { fromKey: current.fromKey } : {}),
+          ...(current.toKey ? { toKey: current.toKey } : {}),
+          version,
+          status: "withdrawn",
+          evidence: [],
+          previousVersion: current.version,
+          publishedAt: current.publishedAt,
+          updatedAt: now,
+          withdrawnAt: now,
+          withdrawalReason: reason,
+          simulated: true,
+          engine: MOCK_ENGINE
+        };
+        await this.adapter.putRecord(
+          "itemVersions",
+          itemVersionKey(item.itemId, version),
+          { ...withdrawn, archivedAt: now },
+          null
+        );
+        await this.adapter.putRecord("items", item.itemId, withdrawn, record.revision);
+        await this.audit("system:fns-sync", "item.auto.withdraw", {
+          itemId: item.itemId,
+          fromVersion: current.version,
+          toVersion: version,
+          reason
+        });
+        withdrawnIds.push(item.itemId);
+      }
+      return withdrawnIds.sort();
+    });
+  }
+
+  async listDocRevisions(principal: Principal, docId: string): Promise<DocRevisionSummary[]> {
+    const latest = await this.getLatestSnapshot(docId);
+    if (!latest || !latest.present || !canAccess(latest.access, principal.scopes)) {
+      throw new NotFoundError("文档不存在或当前身份无权访问");
+    }
+    const state = await this.adapter.getRecord<DocState>("docs", docId);
+    if (!state) {
+      throw new NotFoundError("文档不存在或当前身份无权访问");
+    }
+    const result: DocRevisionSummary[] = [];
+    for (let revision = state.value.currentRevision; revision >= 1; revision -= 1) {
+      const snapshot = await this.getSnapshot(docId, revision);
+      if (!snapshot || !canAccess(snapshot.access, principal.scopes)) {
+        continue;
+      }
+      result.push({
+        revision: snapshot.revision,
+        path: snapshot.path,
+        present: snapshot.present,
+        title: snapshot.title,
+        createdAt: snapshot.createdAt,
+        change: snapshot.change ?? null
+      });
+    }
+    return result;
+  }
+
+  async getDocRevision(principal: Principal, docId: string, revision: number): Promise<HumanDocument> {
+    const latest = await this.getLatestSnapshot(docId);
+    if (!latest || !latest.present || !canAccess(latest.access, principal.scopes)) {
+      throw new NotFoundError("文档不存在或当前身份无权访问");
+    }
+    const snapshot = await this.getSnapshot(docId, revision);
+    if (!snapshot || !snapshot.present || snapshot.raw === null || !canAccess(snapshot.access, principal.scopes)) {
+      throw new NotFoundError("历史版本不存在或当前身份无权访问");
+    }
+    return {
+      docId,
+      revision: snapshot.revision,
+      path: snapshot.path,
+      title: snapshot.title,
+      type: snapshot.type,
+      access: snapshot.access,
+      appliesTo: snapshot.appliesTo,
+      attachments: snapshot.attachments,
+      content: snapshot.raw,
+      contentHash: snapshot.contentHash ?? sha256Hex(snapshot.raw)
+    };
+  }
+
+  async listDocAttachments(
+    principal: Principal,
+    docId: string
+  ): Promise<Array<{ name: string; sha256: string; mime: string; size: number }>> {
+    const snapshot = await this.getLatestSnapshot(docId);
+    if (!snapshot || !snapshot.present || !canAccess(snapshot.access, principal.scopes)) {
+      throw new NotFoundError("文档不存在或当前身份无权访问");
+    }
+    const result: Array<{ name: string; sha256: string; mime: string; size: number }> = [];
+    for (const attachment of snapshot.attachments) {
+      const record = await this.adapter.getRecord<AttachmentBlob>("attachmentBlobs", attachment.sha256);
+      if (!record) {
+        continue;
+      }
+      result.push({
+        name: attachment.name,
+        sha256: attachment.sha256,
+        mime: record.value.mime,
+        size: record.value.size
+      });
+    }
+    return result.sort((left, right) => left.name.localeCompare(right.name));
+  }
+
+  async getDocAttachmentBlob(
+    principal: Principal,
+    docId: string,
+    sha256: string
+  ): Promise<AttachmentBlob & { data: Buffer }> {
+    const snapshot = await this.getLatestSnapshot(docId);
+    if (!snapshot || !snapshot.present || !canAccess(snapshot.access, principal.scopes)) {
+      throw new NotFoundError("文档不存在或当前身份无权访问");
+    }
+    if (!snapshot.attachments.some((attachment) => attachment.sha256 === sha256 && attachment.name.length > 0)) {
+      throw new NotFoundError("附件不存在或当前身份无权访问");
+    }
+    const record = await this.adapter.getRecord<AttachmentBlob>("attachmentBlobs", sha256);
+    if (!record) {
+      throw new NotFoundError("附件不存在或当前身份无权访问");
+    }
+    return { ...record.value, data: Buffer.from(record.value.base64, "base64") };
   }
 
   async listDocs(principal: Principal): Promise<HumanDocumentSummary[]> {
@@ -973,6 +1365,48 @@ export class CallerWikiService {
     };
   }
 
+  async getContextPack(
+    principal: Principal,
+    query: string,
+    options: SearchOptions = {},
+    maxItems = 6
+  ): Promise<ContextPack> {
+    const limit = Number.isInteger(maxItems) ? Math.min(Math.max(maxItems, 1), 20) : 6;
+    const search = await this.searchKnowledge(principal, query, options);
+    const results = search.results.slice(0, limit);
+    const related: RelatedResult[] = [];
+    const seen = new Set<string>();
+    for (const item of results) {
+      const relatedItems = await this.getRelated(principal, item.itemId, options);
+      for (const relation of relatedItems) {
+        const identity = `${relation.relation.relationItemId}:${relation.item.itemId}`;
+        if (seen.has(identity)) {
+          continue;
+        }
+        seen.add(identity);
+        related.push(relation);
+      }
+    }
+    const warnings: string[] = [];
+    if (search.results.length > results.length) {
+      warnings.push(`context truncated: returned ${results.length} of ${search.results.length} current items`);
+    }
+    if (search.excludedStaleCount > 0) {
+      warnings.push(`excluded ${search.excludedStaleCount} stale/source-missing item(s)`);
+    }
+    return {
+      query,
+      generatedAt: this.now(),
+      appliesTo: options.appliesTo ?? null,
+      includeStale: options.includeStale === true,
+      results,
+      related,
+      total: results.length,
+      excludedStaleCount: search.excludedStaleCount,
+      warnings
+    };
+  }
+
   async getItem(principal: Principal, itemId: string): Promise<PublicItem | WithdrawnTombstone> {
     const record = await this.adapter.getRecord<KnowledgeItem>("items", itemId);
     if (!record) {
@@ -1090,6 +1524,10 @@ export class CallerWikiService {
     const revision = Number(match[2]);
     const lineStart = Number(match[3]);
     const lineEnd = Number(match[4]);
+    const latest = await this.getLatestSnapshot(docId);
+    if (!latest || !latest.present || !canAccess(latest.access, principal.scopes)) {
+      throw new NotFoundError("来源已删除、撤回或当前身份无权访问");
+    }
     const snapshot = await this.getSnapshot(docId, revision);
     if (!snapshot || snapshot.raw === null || !canAccess(snapshot.access, principal.scopes)) {
       throw new NotFoundError("来源不存在或当前身份无权访问");
@@ -1098,7 +1536,6 @@ export class CallerWikiService {
     if (lineStart < 1 || lineEnd < lineStart || lineEnd > lines.length) {
       throw new ValidationError("来源定位行号越界");
     }
-    const latest = await this.getLatestSnapshot(docId);
     return {
       locator,
       docId,

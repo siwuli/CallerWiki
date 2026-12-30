@@ -1,0 +1,31 @@
+# Optional local FNS 3.7.2 integration fixture.
+# - Fixed upstream tag (no :latest).
+# - Host publication restricted to 127.0.0.1:19000.
+# - Internal network with no outbound path.
+# - Untracked runtime data under integration/fns/runtime/.
+services:
+  fast-note-sync-service:
+    image: haierkeys/fast-note-sync-service:3.7.2
+    container_name: callerwiki-fns-dev
+    restart: "no"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+    mem_limit: 512m
+    environment:
+      - TZ=UTC
+      - LOG_CONSOLE_FILE_ENABLED=false
+    ports:
+      - "127.0.0.1:19000:9000"
+    volumes:
+      - ./runtime/fns/storage:/fast-note-sync/storage
+      - ./runtime/fns/config:/fast-note-sync/config
+    networks:
+      - callerwiki-fns-dev-net
+
+networks:
+  callerwiki-fns-dev-net:
+    driver: bridge
+    internal: true

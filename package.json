@@ -1,6 +1,6 @@
 {
   "name": "callerwiki",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "CallerWiki: an evidence-first, self-hosted knowledge base with review-gated knowledge and optional caller-model MCP tools",
   "type": "module",
   "engines": {
@@ -11,10 +11,13 @@
   },
   "scripts": {
     "test": "node --test --experimental-test-isolation=none tests/*.test.ts",
-    "start": "node src/server.ts serve --data runtime/demo",
+    "start": "node src/server.ts serve --data runtime/demo --mode demo",
     "seed": "node src/server.ts seed --fixtures fixtures/demo-vault --data runtime/demo",
     "compile": "node src/server.ts compile --data runtime/demo",
-    "demo": "node src/server.ts seed --fixtures fixtures/demo-vault --data runtime/demo && node src/server.ts compile --data runtime/demo"
+    "demo": "node src/server.ts seed --fixtures fixtures/demo-vault --data runtime/demo && node src/server.ts compile --data runtime/demo",
+    "preview": "node src/server.ts preview --fixtures fixtures/demo-vault --data runtime/preview --port 18788 --reset",
+    "fns:read": "node scripts/fns-smoke.ts",
+    "fns:apply": "node scripts/fns-smoke.ts --apply --data runtime/fns-snapshot"
   },
   "license": "MIT"
 }
