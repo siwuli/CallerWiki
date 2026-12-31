@@ -40,6 +40,8 @@ npm test
 ```
 
 The default test command runs locally without real accounts, real credentials, external model calls, or private services.
+See [the verification guide](docs/verification.md) for the complete reproducible check list and the limits of what it proves.
+
 
 ## Security model
 
@@ -78,6 +80,7 @@ Container and Compose examples live under `deploy/`. They are checked by static 
 - [Secret-free credential inventory](docs/credential-inventory.md)
 - [Deployment runbook](docs/deployment.md)
 - [MCP client setup and verification](docs/caller-mcp.md)
+- [Reproducible verification and limitations](docs/verification.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
