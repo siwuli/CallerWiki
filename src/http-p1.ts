@@ -835,6 +835,42 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       }
     }
 
+    if (method === "POST" && url.pathname === "/api/auth/password/change") {
+      if (mode === "demo" || !auth) {
+        throw new ForbiddenError("演示模式不提供真实密码修改");
+      }
+      const body = await readJsonBody(request);
+      if (typeof body.currentPassword !== "string" || typeof body.newPassword !== "string") {
+        throw new ValidationError("修改密码需要 currentPassword 与 newPassword 字符串");
+      }
+      if (body.code !== undefined && typeof body.code !== "string") {
+        throw new ValidationError("TOTP code 必须为字符串");
+      }
+      if (body.recoveryCode !== undefined && typeof body.recoveryCode !== "string") {
+        throw new ValidationError("recoveryCode 必须为字符串");
+      }
+      const result = await auth!.changePassword(
+        context,
+        {
+          currentPassword: body.currentPassword,
+          newPassword: body.newPassword,
+          code: typeof body.code === "string" ? body.code : undefined,
+          recoveryCode: typeof body.recoveryCode === "string" ? body.recoveryCode : undefined
+        },
+        resolveClientAddress(request, trustedProxies)
+      );
+      const clearSessionCookie = `${sessionCookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Priority=High${
+        secureCookies ? "; Secure" : ""
+      }`;
+      const clearMfaCookie = `${mfaCookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Priority=High${
+        secureCookies ? "; Secure" : ""
+      }`;
+      sendJson(response, 200, result, {
+        "set-cookie": [clearSessionCookie, clearMfaCookie]
+      });
+      return;
+    }
+
     if (method === "POST" && url.pathname === "/api/auth/logout") {
       requireCapability(context, "knowledge:read");
       if (context.kind === "session") {

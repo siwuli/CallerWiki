@@ -43,6 +43,7 @@ const USAGE = `CallerWiki Wiki P1 CLI（零运行时依赖，Node.js 24+）
   node src/server.ts auth-bootstrap --data <dir> --username owner --scopes team:alpha,team:beta
   node src/server.ts auth-token --data <dir> --username owner --label <text> [--capabilities ...] [--scopes ...]
   node src/server.ts auth-mfa-reset --data <dir> --username owner
+  node src/server.ts auth-password-rotate --data <dir> --username owner
   node src/server.ts serve --data <dir> [--mode production|demo] [--host 127.0.0.1] [--port 8787]
   node src/server.ts preview --fixtures fixtures/demo-vault --data runtime/p1-preview [--port 8788] [--reset]
   node src/server.ts mcp --data <dir> --principal <demo-id> [--p1]
@@ -305,6 +306,43 @@ export async function runCli(
       });
       const user = await auth.resetMfaForLocalRecovery(requireFlag(flags, "username"), password);
       printJson(io, { username: user.username, mfaEnabled: user.mfaEnabled, sessionsRevoked: true });
+      return 0;
+    }
+    if (command === "auth-password-rotate") {
+      if (
+        flags.has("new-password") ||
+        flags.has("newPassword") ||
+        flags.has("current-password") ||
+        flags.has("currentPassword") ||
+        flags.has("password")
+      ) {
+        throw new ValidationError(
+          "密码不得作为 CLI 参数提供；请使用 CALLERWIKI_AUTH_PASSWORD/FILE 与 CALLERWIKI_NEW_PASSWORD/FILE"
+        );
+      }
+      const service = await openService(requireFlag(flags, "data"));
+      const auth = new AuthService(service.adapter, { mfaKey: loadMfaKeyFromEnv(env) });
+      const currentPassword = readBootstrapPassword(env, {
+        valueKey: "CALLERWIKI_AUTH_PASSWORD",
+        fileKey: "CALLERWIKI_AUTH_PASSWORD_FILE"
+      });
+      const newPassword = readBootstrapPassword(env, {
+        valueKey: "CALLERWIKI_NEW_PASSWORD",
+        fileKey: "CALLERWIKI_NEW_PASSWORD_FILE"
+      });
+      const totp = env.CALLERWIKI_AUTH_TOTP?.trim() ?? "";
+      const recoveryCode = env.CALLERWIKI_AUTH_RECOVERY_CODE?.trim() ?? "";
+      if (totp && recoveryCode) {
+        throw new ValidationError("CALLERWIKI_AUTH_TOTP 与 CALLERWIKI_AUTH_RECOVERY_CODE 只能配置一个");
+      }
+      const result = await auth.rotatePasswordForLocalOperator({
+        username: requireFlag(flags, "username"),
+        currentPassword,
+        newPassword,
+        ...(totp ? { code: totp } : {}),
+        ...(recoveryCode ? { recoveryCode } : {})
+      });
+      printJson(io, result);
       return 0;
     }
     if (command === "candidates") {

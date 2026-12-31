@@ -66,6 +66,8 @@ export interface UserRecord {
   scopes: string[];
   password: PasswordHash;
   mfa?: UserMfaRecord;
+  /** Incremented on password rotation; sessions/challenges from older epochs are invalid. */
+  credentialVersion?: number;
   disabled: boolean;
   createdAt: string;
   updatedAt: string;
@@ -118,6 +120,7 @@ export interface SessionRecord {
   id: string;
   userId: string;
   csrfToken: string;
+  credentialVersion?: number;
   createdAt: string;
   expiresAt: string;
   revokedAt: string | null;
@@ -151,6 +154,7 @@ export type LoginOutcome = LoginResult | MfaChallengeLoginResult;
 export interface MfaChallengeRecord {
   id: string;
   userId: string;
+  credentialVersion?: number;
   createdAt: string;
   expiresAt: string;
   attempts: number;
@@ -162,6 +166,23 @@ export interface MfaStatus {
   pending: boolean;
   recoveryCodesRemaining: number;
   configured: boolean;
+}
+
+export interface PasswordRotationResult {
+  changed: true;
+  reauthenticate: true;
+  sessionsRevoked: true;
+  credentialVersion: number;
+  mfaChallengesRevoked: number;
+  apiTokensPreserved: true;
+}
+
+interface CliAuthThrottleRecord {
+  id: string;
+  failures: number;
+  windowStart: number;
+  blockedUntil: number;
+  updatedAt: string;
 }
 
 function nowMs(clock: () => Date): number {
@@ -217,6 +238,43 @@ function validatePassword(password: string): void {
   ) {
     throw new ValidationError("密码必须为 12-128 个字符，且不能只由空白构成");
   }
+}
+
+/**
+ * Password rotation uses a stronger rule than initial bootstrap so a change
+ * cannot weaken the account. It also rejects the same secret and trivial
+ * repetitions before any credential record is touched.
+ */
+function validateChangedPassword(newPassword: string, previousPassword: string): void {
+  validatePassword(newPassword);
+  const normalizedNew = newPassword.normalize("NFKC");
+  const normalizedOld = previousPassword.normalize("NFKC");
+  if (normalizedNew === normalizedOld || normalizedNew.toLowerCase() === normalizedOld.toLowerCase()) {
+    throw new ValidationError("新密码不能与当前密码相同或仅大小写不同");
+  }
+  const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((pattern) => pattern.test(normalizedNew)).length;
+  if (classes < 3) {
+    throw new ValidationError("新密码必须至少包含大写字母、小写字母、数字和符号中的三类");
+  }
+  const compact = normalizedNew.trim().toLowerCase();
+  if (/^(.)\1+$/.test(compact) || /^(.{1,8})\1+$/.test(compact)) {
+    throw new ValidationError("新密码不能是重复或过于简单的模式");
+  }
+  const common = new Set([
+    "password",
+    "password123",
+    "123456789012",
+    "qwertyuiop12",
+    "letmein12345",
+    "admin12345678"
+  ]);
+  if (common.has(compact)) {
+    throw new ValidationError("新密码过于常见；请使用不重复的强密码");
+  }
+}
+
+function credentialVersionOf(user: Pick<UserRecord, "credentialVersion">): number {
+  return user.credentialVersion ?? 0;
 }
 
 function normalizeUsername(username: string): string {
@@ -502,6 +560,15 @@ export class AuthService {
 
   private async createSessionResult(user: UserRecord): Promise<LoginResult> {
     await this.revokeExcessSessions(user.id);
+    const version = credentialVersionOf(user);
+    const before = await this.findUserById(user.id);
+    if (
+      !before ||
+      before.value.disabled ||
+      credentialVersionOf(before.value) !== version
+    ) {
+      throw new CallerWikiError("AUTH_CREDENTIAL_CHANGED", "账户凭据已变化，请重新登录", 409);
+    }
     const now = nowMs(this.clock);
     const sessionToken = randomToken("callerwiki_sess_");
     const csrfToken = randomToken("callerwiki_csrf_");
@@ -509,11 +576,29 @@ export class AuthService {
       id: tokenHash(sessionToken),
       userId: user.id,
       csrfToken,
+      credentialVersion: version,
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
       revokedAt: null
     };
-    await this.adapter.putRecord("sessions", session.id, session, null);
+    const stored = await this.adapter.putRecord("sessions", session.id, session, null);
+    // Close the window between a concurrent password rotation and this
+    // insertion: the epoch is authoritative, and a just-created stale session
+    // is revoked immediately rather than being handed to the client.
+    const after = await this.findUserById(user.id);
+    if (
+      !after ||
+      after.value.disabled ||
+      credentialVersionOf(after.value) !== version
+    ) {
+      await this.adapter.putRecord(
+        "sessions",
+        session.id,
+        { ...stored.value, revokedAt: this.now() },
+        stored.revision
+      );
+      throw new CallerWikiError("AUTH_CREDENTIAL_CHANGED", "账户凭据已变化，请重新登录", 409);
+    }
     const context = this.contextForUser(user, {
       kind: "session",
       csrfToken,
@@ -548,8 +633,9 @@ export class AuthService {
     }
   }
 
-  private async revokeUserSessions(userId: string, exceptSessionId: string | null = null): Promise<void> {
+  private async revokeUserSessions(userId: string, exceptSessionId: string | null = null): Promise<number> {
     const records = await this.adapter.listRecords<SessionRecord>("sessions");
+    let revoked = 0;
     for (const record of records) {
       if (
         record.value.userId === userId &&
@@ -563,8 +649,10 @@ export class AuthService {
           { ...record.value, revokedAt: this.now() },
           record.revision
         );
+        revoked += 1;
       }
     }
+    return revoked;
   }
 
   private async beginMfaChallenge(user: UserRecord): Promise<MfaChallengeLoginResult> {
@@ -579,6 +667,7 @@ export class AuthService {
     const challenge: MfaChallengeRecord = {
       id: tokenHash(challengeToken),
       userId: user.id,
+      credentialVersion: credentialVersionOf(user),
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + MFA_CHALLENGE_TTL_MS).toISOString(),
       attempts: 0,
@@ -929,7 +1018,11 @@ export class AuthService {
       throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
     }
     const found = await this.findUserById(initialChallenge.value.userId);
-    if (!found || found.value.disabled) {
+    if (
+      !found ||
+      found.value.disabled ||
+      (initialChallenge.value.credentialVersion ?? 0) !== credentialVersionOf(found.value)
+    ) {
       throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
     }
     const hasCode = typeof input.code === "string" && input.code.length > 0;
@@ -971,7 +1064,11 @@ export class AuthService {
           throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
         }
         const currentUser = await this.findUserById(challengeRecord.value.userId);
-        if (!currentUser || currentUser.value.disabled) {
+        if (
+          !currentUser ||
+          currentUser.value.disabled ||
+          (challengeRecord.value.credentialVersion ?? 0) !== credentialVersionOf(currentUser.value)
+        ) {
           throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
         }
         try {
@@ -1015,7 +1112,11 @@ export class AuthService {
         }
       });
       const stillValid = await this.findUserById(verified.id);
-      if (!stillValid || stillValid.value.disabled) {
+      if (
+        !stillValid ||
+        stillValid.value.disabled ||
+        (initialChallenge.value.credentialVersion ?? 0) !== credentialVersionOf(stillValid.value)
+      ) {
         settle("failure");
         throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
       }
@@ -1172,6 +1273,314 @@ export class AuthService {
     }
   }
 
+  private async assertLiveSession(actor: AuthContext): Promise<void> {
+    const user = this.requireUser(actor);
+    if (!actor.sessionId) {
+      throw new ForbiddenError("该操作只允许已登录本地账户会话");
+    }
+    const session = await this.adapter.getRecord<SessionRecord>("sessions", actor.sessionId);
+    if (
+      !session ||
+      session.value.userId !== user.id ||
+      session.value.revokedAt ||
+      Date.parse(session.value.expiresAt) <= nowMs(this.clock)
+    ) {
+      throw new CallerWikiError("AUTH_SESSION_REVOKED", "会话已失效，请重新登录", 401);
+    }
+    const current = await this.findUserById(user.id);
+    if (
+      !current ||
+      current.value.disabled ||
+      (session.value.credentialVersion ?? 0) !== credentialVersionOf(current.value)
+    ) {
+      throw new CallerWikiError("AUTH_SESSION_REVOKED", "会话已失效，请重新登录", 401);
+    }
+  }
+
+  private async revokeUserMfaChallenges(userId: string): Promise<number> {
+    const records = await this.adapter.listRecords<MfaChallengeRecord>("mfaChallenges");
+    let revoked = 0;
+    for (const record of records) {
+      if (record.value.userId !== userId || record.value.consumedAt) {
+        continue;
+      }
+      const changed = await this.adapter.withLock(`mfa-challenge:${record.key}`, async () => {
+        const current = await this.adapter.getRecord<MfaChallengeRecord>("mfaChallenges", record.key);
+        if (!current || current.value.userId !== userId || current.value.consumedAt) {
+          return false;
+        }
+        await this.adapter.putRecord(
+          "mfaChallenges",
+          record.key,
+          { ...current.value, consumedAt: this.now() },
+          current.revision
+        );
+        return true;
+      });
+      if (changed) {
+        revoked += 1;
+      }
+    }
+    return revoked;
+  }
+
+  /**
+   * Must be called while holding `credential:<userId>`. The user-record write
+   * is the atomic epoch transition; session/challenge revocation then cleans
+   * up records, and version checks make those records unusable even if a
+   * concurrent request races the cleanup pass.
+   */
+  private async commitPasswordRotation(
+    current: { record: any; value: UserRecord },
+    newPassword: string,
+    updatedMfa: UserMfaRecord | undefined
+  ): Promise<PasswordRotationResult> {
+    const version = credentialVersionOf(current.value) + 1;
+    const updated: UserRecord = {
+      ...current.value,
+      password: hashPassword(newPassword),
+      mfa: updatedMfa,
+      credentialVersion: version,
+      updatedAt: this.now()
+    };
+    await this.adapter.putRecord("users", current.value.id, updated, current.record.revision);
+    await this.revokeUserSessions(current.value.id);
+    const mfaChallengesRevoked = await this.revokeUserMfaChallenges(current.value.id);
+    return {
+      changed: true,
+      reauthenticate: true,
+      sessionsRevoked: true,
+      credentialVersion: version,
+      mfaChallengesRevoked,
+      apiTokensPreserved: true
+    };
+  }
+
+  /**
+   * Authenticated self-service password rotation. It requires a live browser
+   * session, the current password, and (when enrolled) a real TOTP code or a
+   * single-use recovery code. All sessions and outstanding MFA challenges are
+   * invalidated; scoped API/MCP tokens are intentionally untouched.
+   */
+  async changePassword(
+    actor: AuthContext,
+    input: {
+      currentPassword: string;
+      newPassword: string;
+      code?: string;
+      recoveryCode?: string;
+    },
+    remoteKey: string
+  ): Promise<PasswordRotationResult> {
+    const publicUser = this.requireUser(actor);
+    if (
+      !input ||
+      typeof input.currentPassword !== "string" ||
+      typeof input.newPassword !== "string"
+    ) {
+      throw new ValidationError("修改密码需要 currentPassword 与 newPassword 字符串");
+    }
+    await this.verifyCurrentPassword(actor, input.currentPassword, remoteKey);
+    validateChangedPassword(input.newPassword, input.currentPassword);
+    return await this.adapter.withLock(`credential:${publicUser.id}`, async () => {
+      // A stale session/context that authenticated before another rotation
+      // must not be allowed to rotate again.
+      await this.assertLiveSession(actor);
+      const current = await this.findUserById(publicUser.id);
+      if (!current || current.value.disabled) {
+        throw new ForbiddenError("当前密码校验失败");
+      }
+      if (!verifyPassword(input.currentPassword, current.value.password)) {
+        throw new ConflictError(
+          "AUTH_CREDENTIAL_CHANGED",
+          "账户凭据已变化，请重新登录后再试"
+        );
+      }
+      if (verifyPassword(input.newPassword, current.value.password)) {
+        throw new ValidationError("新密码不能与当前密码相同");
+      }
+
+      const hasCode = typeof input.code === "string" && input.code.length > 0;
+      const hasRecovery = typeof input.recoveryCode === "string" && input.recoveryCode.length > 0;
+      let updatedMfa = current.value.mfa;
+      const mfaEnabled = Boolean(current.value.mfa?.enabled);
+      if (mfaEnabled) {
+        if (hasCode === hasRecovery) {
+          throw new ValidationError("已启用 MFA 时必须且只能提供 TOTP 验证码或恢复码之一");
+        }
+        const leases = this.acquireAttemptPair(
+          this.mfaAccountLimiter,
+          this.mfaClientLimiter,
+          this.accountKey("password-change", current.value.id),
+          this.clientKey("password-change", remoteKey),
+          MFA_ACCOUNT_RULE,
+          MFA_CLIENT_RULE
+        );
+        try {
+          updatedMfa = this.verifySecondFactor(current.value, {
+            code: input.code,
+            recoveryCode: input.recoveryCode
+          });
+        } catch (error) {
+          if (error instanceof CallerWikiError && error.code === "AUTH_MFA_INVALID") {
+            leases.account.finish(false);
+            leases.client.finish(false);
+          } else {
+            leases.account.cancel();
+            leases.client.cancel();
+          }
+          throw error;
+        }
+        leases.account.finish(true);
+        leases.client.finish(true);
+      } else if (hasCode || hasRecovery) {
+        throw new ValidationError("账户未启用 MFA，不需要第二因素");
+      }
+
+      await this.assertLiveSession(actor);
+      return await this.commitPasswordRotation(current, input.newPassword, updatedMfa);
+    });
+  }
+
+  private async assertCliAuthAllowed(throttleKey: string): Promise<void> {
+    const existing = await this.adapter.getRecord<CliAuthThrottleRecord>("authCliThrottle", throttleKey);
+    if (!existing) {
+      return;
+    }
+    const now = nowMs(this.clock);
+    if (existing.value.blockedUntil > now) {
+      throw authRateLimitedError(Math.ceil((existing.value.blockedUntil - now) / 1000));
+    }
+  }
+
+  private async recordCliAuthFailure(throttleKey: string): Promise<void> {
+    await this.adapter.withLock(`cli-auth:${throttleKey}`, async () => {
+      const existing = await this.adapter.getRecord<CliAuthThrottleRecord>("authCliThrottle", throttleKey);
+      const now = nowMs(this.clock);
+      const expired =
+        Boolean(existing) && now - existing!.value.windowStart >= LOGIN_ACCOUNT_RULE.windowMs;
+      const failures = existing ? (expired ? 1 : existing.value.failures + 1) : 1;
+      const windowStart = existing && !expired ? existing.value.windowStart : now;
+      let blockedUntil = existing && existing.value.blockedUntil > now ? existing.value.blockedUntil : 0;
+      if (failures >= LOGIN_ACCOUNT_RULE.maxFailures) {
+        blockedUntil = now + LOGIN_ACCOUNT_RULE.blockMs;
+      }
+      const value: CliAuthThrottleRecord = {
+        id: throttleKey,
+        failures,
+        windowStart,
+        blockedUntil,
+        updatedAt: new Date(now).toISOString()
+      };
+      await this.adapter.putRecord("authCliThrottle", throttleKey, value, existing?.revision ?? null);
+    });
+  }
+
+  private async clearCliAuthFailures(throttleKey: string): Promise<void> {
+    const existing = await this.adapter.getRecord<CliAuthThrottleRecord>("authCliThrottle", throttleKey);
+    if (!existing) {
+      return;
+    }
+    await this.adapter.withLock(`cli-auth:${throttleKey}`, async () => {
+      const current = await this.adapter.getRecord<CliAuthThrottleRecord>("authCliThrottle", throttleKey);
+      if (!current) {
+        return;
+      }
+      await this.adapter.putRecord(
+        "authCliThrottle",
+        throttleKey,
+        {
+          id: throttleKey,
+          failures: 0,
+          windowStart: nowMs(this.clock),
+          blockedUntil: 0,
+          updatedAt: this.now()
+        },
+        current.revision
+      );
+    });
+  }
+
+  /**
+   * Local operator rotation for a host with data-directory access. It still
+   * verifies the current password and, when enabled, the second factor. The
+   * failure throttle is persisted in the data store so repeated CLI processes
+   * cannot bypass it. API/MCP tokens are deliberately not revoked.
+   */
+  async rotatePasswordForLocalOperator(input: {
+    username: string;
+    currentPassword: string;
+    newPassword: string;
+    code?: string;
+    recoveryCode?: string;
+  }): Promise<PasswordRotationResult & { username: string }> {
+    if (
+      !input ||
+      typeof input.username !== "string" ||
+      typeof input.currentPassword !== "string" ||
+      typeof input.newPassword !== "string"
+    ) {
+      throw new ValidationError("本地密码轮换需要用户名、当前密码和新密码");
+    }
+    const normalizedUsername = input.username.trim().toLowerCase();
+    const throttleKey = rateKeyFingerprint(`cli-password:${normalizedUsername}`);
+    await this.assertCliAuthAllowed(throttleKey);
+    const found = await this.findUserByUsername(normalizedUsername);
+    const currentValid =
+      Boolean(found) &&
+      !found!.value.disabled &&
+      input.currentPassword.length <= 1024 &&
+      verifyPassword(input.currentPassword, found!.value.password);
+    if (!found || !currentValid) {
+      await this.recordCliAuthFailure(throttleKey);
+      throw invalidCredentialsError();
+    }
+    validateChangedPassword(input.newPassword, input.currentPassword);
+    if (verifyPassword(input.newPassword, found.value.password)) {
+      throw new ValidationError("新密码不能与当前密码相同");
+    }
+
+    return await this.adapter.withLock(`credential:${found.value.id}`, async () => {
+      const current = await this.findUserById(found.value.id);
+      if (
+        !current ||
+        current.value.disabled ||
+        !verifyPassword(input.currentPassword, current.value.password)
+      ) {
+        await this.recordCliAuthFailure(throttleKey);
+        throw invalidCredentialsError();
+      }
+      if (verifyPassword(input.newPassword, current.value.password)) {
+        throw new ValidationError("新密码不能与当前密码相同");
+      }
+      const hasCode = typeof input.code === "string" && input.code.length > 0;
+      const hasRecovery = typeof input.recoveryCode === "string" && input.recoveryCode.length > 0;
+      let updatedMfa = current.value.mfa;
+      const mfaEnabled = Boolean(current.value.mfa?.enabled);
+      if (mfaEnabled) {
+        if (hasCode === hasRecovery) {
+          throw new ValidationError("已启用 MFA 时必须且只能提供 TOTP 验证码或恢复码之一");
+        }
+        try {
+          updatedMfa = this.verifySecondFactor(current.value, {
+            code: input.code,
+            recoveryCode: input.recoveryCode
+          });
+        } catch (error) {
+          if (error instanceof CallerWikiError && error.code === "AUTH_MFA_INVALID") {
+            await this.recordCliAuthFailure(throttleKey);
+          }
+          throw error;
+        }
+      } else if (hasCode || hasRecovery) {
+        throw new ValidationError("账户未启用 MFA，不需要第二因素");
+      }
+      const result = await this.commitPasswordRotation(current, input.newPassword, updatedMfa);
+      await this.clearCliAuthFailures(throttleKey);
+      return { ...result, username: current.value.username };
+    });
+  }
+
   /**
    * Local operator-only recovery for a lost authenticator and lost recovery
    * codes. It is not exposed over HTTP; it still verifies the account password
@@ -1230,6 +1639,11 @@ export class AuthService {
     }
     const userRecord = await this.adapter.getRecord<UserRecord>("users", record.value.userId);
     if (!userRecord || userRecord.value.disabled) {
+      return null;
+    }
+    if ((record.value.credentialVersion ?? 0) !== credentialVersionOf(userRecord.value)) {
+      // A password rotation increments the user's credential epoch. Even if a
+      // session record raced the revocation pass, it is unusable immediately.
       return null;
     }
     return this.contextForUser(userRecord.value, {
@@ -1386,19 +1800,19 @@ export function readBootstrapPassword(
   }
   let stat: fs.Stats;
   try {
-    stat = fs.statSync(file);
+    stat = fs.lstatSync(file);
   } catch {
-    throw new CallerWikiError("AUTH_SECRET_UNREADABLE", "无法读取 bootstrap password secret 文件", 503);
+    throw new CallerWikiError("AUTH_SECRET_UNREADABLE", `无法读取 ${fileKey} secret 文件`, 503);
   }
-  if (!stat.isFile()) {
-    throw new CallerWikiError("AUTH_SECRET_UNREADABLE", "bootstrap password secret 必须是普通文件", 503);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new CallerWikiError("AUTH_SECRET_UNREADABLE", `${fileKey} 必须是非符号链接的普通文件`, 503);
   }
   if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
-    throw new CallerWikiError("AUTH_SECRET_PERMISSIONS", "bootstrap password secret 文件必须仅属主可读写（0600）", 503);
+    throw new CallerWikiError("AUTH_SECRET_PERMISSIONS", `${fileKey} 必须仅属主可读写（0600）`, 503);
   }
   try {
     return fs.readFileSync(file, "utf8").trim();
   } catch {
-    throw new CallerWikiError("AUTH_SECRET_UNREADABLE", "无法读取 bootstrap password secret 文件", 503);
+    throw new CallerWikiError("AUTH_SECRET_UNREADABLE", `无法读取 ${fileKey} secret 文件`, 503);
   }
 }

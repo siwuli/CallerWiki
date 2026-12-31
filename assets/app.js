@@ -1507,6 +1507,75 @@
     return accessScopeChoices().map((scope) => `<label><input type="checkbox" name="${name}" value="${escapeHtml(scope)}" ${selected.includes(scope) ? "checked" : ""} />${escapeHtml(scope)}</label>`).join("");
   }
 
+  function passwordSectionHtml() {
+    return `
+      <section class="section-block panel-box" id="password-section">
+        <h2>修改登录密码</h2>
+        <p class="hint">需要当前密码；已启用 MFA 时还必须输入当前 6 位验证码或一个未使用的恢复码。成功后所有浏览器会话立即撤销，请用新密码重新登录。独立 API/MCP token 不受影响，除非另行撤销。</p>
+        <form id="password-change-form" class="inline-form spaced-form">
+          <label class="field"><span>当前密码</span><input id="password-current" type="password" autocomplete="current-password" required /></label>
+          <label class="field"><span>新密码（12-128 位，至少三类字符）</span><input id="password-new" type="password" autocomplete="new-password" required /></label>
+          <label class="field"><span>确认新密码</span><input id="password-confirm" type="password" autocomplete="new-password" required /></label>
+          <label class="field"><span>当前验证码或恢复码（已启用 MFA 时必填）</span><input id="password-factor" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="6 位验证码 或 XXXX-XXXX-XXXX-XXXX" /></label>
+          <button type="submit" class="button small">修改密码并重新登录</button>
+        </form>
+        <div id="password-message" class="notice danger" hidden></div>
+      </section>`;
+  }
+
+  function bindPasswordChange(main) {
+    const section = $("#password-section", main);
+    if (!section || section.dataset.passwordBound) return;
+    section.dataset.passwordBound = "1";
+    const message = $("#password-message", section);
+    const showError = (error) => {
+      message.hidden = false;
+      message.textContent = error?.message ?? String(error);
+    };
+    $("#password-change-form", section).addEventListener("submit", async (event) => {
+      event.preventDefault();
+      message.hidden = true;
+      message.textContent = "";
+      const currentPassword = $("#password-current", section).value;
+      const newPassword = $("#password-new", section).value;
+      const confirmPassword = $("#password-confirm", section).value;
+      const factor = $("#password-factor", section).value.trim();
+      if (newPassword !== confirmPassword) {
+        showError(new Error("两次输入的新密码不一致。"));
+        return;
+      }
+      const submit = $("#password-change-form button[type=submit]", section);
+      submit.disabled = true;
+      try {
+        await api("/api/auth/password/change", {
+          method: "POST",
+          body: {
+            currentPassword,
+            newPassword,
+            ...(factor ? mfaFactorBody(factor) : {})
+          }
+        });
+        $("#password-current", section).value = "";
+        $("#password-new", section).value = "";
+        $("#password-confirm", section).value = "";
+        $("#password-factor", section).value = "";
+        state.session = null;
+        state.docs = [];
+        state.docMap = new Map();
+        state.currentDoc = null;
+        state.currentDocForContext = null;
+        state.oldRevision = null;
+        state.routeToken += 1;
+        location.hash = "";
+        showLogin("密码已修改。所有浏览器会话已撤销，请使用新密码重新登录。");
+      } catch (error) {
+        showError(error);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  }
+
   function mfaSectionHtml() {
     return `
       <section class="section-block panel-box" id="mfa-section">
@@ -1687,8 +1756,9 @@
     const ownerSession = hasCapability("owner:manage") && state.session?.kind === "session";
     if (!ownerSession) {
       const canManageMfa = state.session?.kind === "session";
-      main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">${canManageMfa ? "个人安全" : "权限边界"}</div><h1>${canManageMfa ? "安全设置" : "账户与令牌"}</h1></div></header>${canManageMfa ? "" : `<div class="notice warn">只有本地登录的 owner 会话可以管理账户和 API token。只读 MCP token 不能进入这个页面或调用这些接口。</div>`}${canManageMfa ? mfaSectionHtml() : ""}`;
+      main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">${canManageMfa ? "个人安全" : "权限边界"}</div><h1>${canManageMfa ? "安全设置" : "账户与令牌"}</h1></div></header>${canManageMfa ? "" : `<div class="notice warn">只有本地登录的 owner 会话可以管理账户和 API token。只读 MCP token 不能进入这个页面或调用这些接口。</div>`}${canManageMfa ? `${passwordSectionHtml()}${mfaSectionHtml()}` : ""}`;
       if (canManageMfa) {
+        bindPasswordChange(main);
         await renderMfaSettings(main);
       }
       return;
@@ -1725,6 +1795,7 @@
           </form>
           <div id="user-message" class="notice danger" hidden></div>
         </section>
+        ${passwordSectionHtml()}
         ${mfaSectionHtml()}
         <section class="section-block panel-box"><h2>API token</h2>
           <p class="hint">独立 token 有显式 capabilities 与数据 scopes。默认只读 <code>knowledge:read</code>；需要作者、提案或独立审核时分别签发最小 token，不要把多种能力默认合并。每个 token 的撤销立即生效，撤销后下一次 MCP 请求即 401。</p>
@@ -1819,6 +1890,7 @@
           toast(error.message, "error");
         }
       }));
+      bindPasswordChange(main);
       await renderMfaSettings(main);
     } catch (error) {
       renderError(error, () => void renderSettings());
