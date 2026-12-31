@@ -23,6 +23,7 @@ export interface StorageAdapter {
     value: T,
     expectedRevision: number | null
   ): Promise<StoredRecord<T>>;
+  deleteRecord(collection: string, key: string): Promise<boolean>;
   listRecords<T>(collection: string): Promise<StoredRecord<T>[]>;
   readText(key: string): Promise<string | null>;
   writeTextAtomic(key: string, text: string): Promise<void>;
@@ -142,6 +143,11 @@ export class MemoryStorageAdapter implements StorageAdapter {
       .sort((left, right) => left.key.localeCompare(right.key));
   }
 
+  async deleteRecord(collection: string, key: string): Promise<boolean> {
+    validateCollection(collection, key);
+    return this.withLock(`record:${collection}:${key}`, async () => this.bucket(collection).delete(key));
+  }
+
   async readText(key: string): Promise<string | null> {
     const normalized = normalizeTextKey(key);
     const value = this.texts.get(normalized);
@@ -209,8 +215,12 @@ export class FileStorageAdapter implements StorageAdapter {
   }
 
   async init(): Promise<void> {
-    fs.mkdirSync(this.stateRoot, { recursive: true });
-    fs.mkdirSync(this.lockRoot, { recursive: true });
+    fs.mkdirSync(this.stateRoot, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.lockRoot, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      fs.chmodSync(this.stateRoot, 0o700);
+      fs.chmodSync(this.lockRoot, 0o700);
+    }
   }
 
   private resolveTextPath(key: string): { key: string; full: string } {
@@ -267,16 +277,31 @@ export class FileStorageAdapter implements StorageAdapter {
         value,
         updatedAt: nowIso(this.clock)
       };
-      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       const tmp = `${file}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
       try {
-        fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf8");
+        fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
         fs.renameSync(tmp, file);
       } catch (error) {
         fs.rmSync(tmp, { force: true });
         throw error;
       }
       return next;
+    });
+  }
+
+  async deleteRecord(collection: string, key: string): Promise<boolean> {
+    validateCollection(collection, key);
+    return this.withLock(`record:${collection}:${key}`, async () => {
+      try {
+        fs.unlinkSync(this.recordFile(collection, key));
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          return false;
+        }
+        throw error;
+      }
     });
   }
 
