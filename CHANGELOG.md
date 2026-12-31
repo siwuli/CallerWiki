@@ -18,3 +18,4 @@
 14. 精简界面文案并直接呈现文档与 AI 知识导航，修复对话框关闭竞态，增加文案静态检查与仅使用回环合成环境的无头 QA 脚本。
 15. 增加真实 BM25 词法检索、默认关闭的可选 OpenAI 兼容向量检索、加密向量缓存、RRF 融合、HTTP/MCP/CLI 状态与明确回退，以及混合检索测试、示例和部署指南。
 16. 增加默认保持 `callerwiki-data` 命名卷的可选 vault bind 与高级 data-root overlay、不创建路径的存储预检，以及存储、备份、迁移和回滚指南。
+17. 增加原生 FNS 文件夹浏览器、空目录范围元数据、带 revision 的安全移动与恢复日志、共享 Wiki/Markdown 路径链接修复，以及只读 ACL 感知图谱；提交固定版本自托管 Sigma.js/Graphology/ForceAtlas2 浏览器资产、显式公网 edge allowlist、中文指南和回环合成浏览器 QA。

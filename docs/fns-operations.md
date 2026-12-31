@@ -29,11 +29,19 @@ CallerWiki 可以把单独部署的 `haierkeys/fast-note-sync-service`（FNS）3
 - 使用独立的低权限 FNS 自动化角色，不要使用管理员或 owner 角色。
 - 将 token 限定到一个目标 vault 以及 REST/client 集成。
 - 只读使用需要笔记和文件读取权限（`note_r`、`file_r`）。
-- 只有授权用户将通过 CallerWiki 保存、创建、改名或删除来源时，才添加笔记写入权限（`note_w`）。
+- 只有授权用户将通过 CallerWiki 保存、创建、改名、删除来源或管理文件夹时，才添加笔记写入权限（`note_w`）。
 - 不要为了让集成更容易而授予更广的 vault、管理或附件写入权限。
 - 使用较短有效期并及时轮换。发生事件或替换 token 后应撤销旧 token。
 
 适配器会发送 FNS 期望的 client name 请求头，绝不向浏览器响应暴露 token 或 URL。
+
+## 文件夹操作
+
+CallerWiki 的文件夹浏览器使用 FNS 3.7.2 的原生 `GET /api/folder/tree`、`POST /api/folder`、`DELETE /api/folder` 与 `POST /api/note/rename`。创建、删除、移动或改名文件夹以及经 CallerWiki 改写文档时，service token 需要 `note_w`，最小范围是 `note_rw` + `file_r`；不需要 `file_w`、WebSocket 管理面或第二个 vault。只读同步可继续只使用 `note_r` + `file_r`。
+
+3.7.2 没有可用的 REST `/api/folder/rename`。非空文件夹移动由多个原生 REST 条件操作与本地恢复日志组成；只要源前缀下存在附件或文件、未管理的原生子目录、隐藏或混合范围或目标冲突，整个移动会在首次远程修改前拒绝，不移动附件，也不报告部分成功。FNS URL、vault、token 和原生路径细节不会返回给浏览器。完整 API、范围和恢复语义见[文件夹浏览器与安全链接](folder-explorer.md)。
+
+`/api/folders/rename` 是 CallerWiki 自己的受保护路由，不属于 FNS 公网 allowlist；FNS 的 `/api/folder/rename` 在 `deploy/public-edge/fns-route-allowlist.json` 中被明确拒绝。
 
 ## 首次启动
 
@@ -66,6 +74,8 @@ CallerWiki 可以把单独部署的 `haierkeys/fast-note-sync-service`（FNS）3
 
 本地镜像是只读同步目标，包含不可变文档快照、审核状态、访问范围和知识项版本以及审计/哈希记录。文件适配器用于测试和 demo，不得指向与 FNS 相同的可写 vault。
 
+CallerWiki 为 `/api/note/rename` 显式发送 3.7.2 的 `oldPathHash` 和 `pathHash`；恢复预检只将 note 域业务码 `430` 视为“笔记不存在”。这些细节由公共合成 fixture 测试覆盖，真实 FNS 3.7.2 的响应仍需部署方在隔离环境自行核对。移动成功后使用完整快照刷新并保留稳定 `docId`，只修复可唯一判定的路径链接；本地镜像不会直接创建目录来模拟 FNS 文件夹。
+
 ## 附件与上游限制
 
 附件字节与知识读取方隔离。支持的合成示例包括大小限制内的纯文本、CSV、SVG 文本和常见图片格式。适配器不会让附件写入并发具备强一致性，附件上传也不是 CallerWiki 功能。不要让多个客户端同时修改同一来源或附件。
@@ -74,6 +84,6 @@ FNS 配套客户端、WebSocket/离线合并行为、完整附件恢复、FNS �
 
 ## 备份边界
 
-FNS 负责自身权威数据、配置、签名密钥、vault 数据和备份。CallerWiki 备份不能替代 FNS 备份；恢复 CallerWiki 镜像不会恢复 FNS。请在一致时间点分别备份两者并分别验证恢复。参见[备份指南](backup.md)。
+FNS 负责自身权威数据、配置、签名密钥、vault 数据和备份。CallerWiki 备份不能替代 FNS 备份；恢复 CallerWiki 镜像不会恢复 FNS。CallerWiki 的 `.callerwiki-state` 备份包含 `folders` 空目录元数据和 `folderOperations` 移动恢复日志，因此应与 FNS 当前目录/文档状态从同一停写时点成对保留。请在一致时间点分别备份两者并分别验证恢复；若存在未完成移动，先继续或回滚并核对 FNS。参见[备份指南](backup.md)。
 
 可选本地 FNS 3.7.2 开发 fixture 见[集成说明](../integration/fns/README.md)。

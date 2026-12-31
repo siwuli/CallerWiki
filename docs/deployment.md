@@ -8,7 +8,7 @@
 
 | 组件 | 默认状态 | 边界 |
 |---|---|---|
-| `callerwiki` | `compose.yaml` | caller-only 镜像；无第三方运行时依赖，无编译器运行时；UID/GID 10001；只读根文件系统 |
+| `callerwiki` | `compose.yaml` | caller-only 镜像；无第三方服务端运行时依赖，无编译器运行时；图谱静态资产随固定版本源码构建并提交；UID/GID 10001；只读根文件系统 |
 | `fns` | 可选 `compose.fns.yaml` | 固定上游 3.7.2 镜像；独立 vault/auth；UID/GID 10001；只读根；内部网络；无默认账户、密码、vault 或 token |
 | 可选编译器 | 仅外部提供 | 用户提供的运行时以只读方式挂载进服务；镜像绝不安装；要求显式出站同意 |
 | 可选混合检索 | 可选 `compose.embeddings.yaml` | 默认不启用；需要部署方自行选择的 OpenAI 兼容端点和仅属主可访问的嵌入密钥；出站、已发布知识与查询许可默认全部为 0 |
@@ -21,6 +21,7 @@
 - 可选编译器 CLI 不随仓库分发。运维人员提供前必须审查其上游及传递依赖许可证。参见[编译器指南](compiler-operations.md)。
 - 可选混合检索 overlay 使用独立 secret 与独立许可开关，不改变默认端口或网络。配置、CLI、缓存与回滚见[混合检索指南](hybrid-retrieval.md)。
 - 可选持久化位置由 `compose.vault.yaml`（仅把 Markdown/附件镜像 bind 到 `/data/vault`，命名卷仍承载 `/data` 内部状态）和 `compose.data-dir.yaml`（高级：整个 `/data` bind 到 `CALLERWIKI_DATA_DIR`）控制，默认命名卷不变；见[存储配置指南](storage-config.md)。`FNS_CONFIG_DIR`/`FNS_DATA_DIR` 保持独立。
+- 文件夹浏览器和图谱不需要新增服务或环境变量。文件夹创建/删除/移动和经 CallerWiki 改写文档需要 FNS token 具备最小 `note_w`（`note_rw` + `file_r`）；仅只读同步可保持 `note_r` + `file_r`。图谱使用提交的固定版本静态资产，运行时不执行 npm、不访问 registry 或 CDN；可选预算环境变量只影响 `GET /api/graph` 的有界构图。完整说明见[文件夹浏览器](folder-explorer.md)与[交互图谱](graph.md)。
 
 ## 前提条件
 
@@ -158,12 +159,19 @@ docker compose $COMPOSE_FILES run --rm --no-deps --entrypoint node \
 
 本次候选发布的测试尚未执行 FNS 配套客户端行为、WebSocket/离线合并和附件冲突处理。
 
+### 文件夹与图谱
+
+- FNS 原生文件夹由 CallerWiki 受保护的 `/api/folders` 路由管理；空目录元数据和移动恢复日志位于 CallerWiki 数据卷的 `.callerwiki-state`，不会直接写宿主目录或占位 Markdown。非空移动不会移动附件；源前缀下存在附件、未管理子目录、隐藏/混合范围或目标碰撞时会在首次远程修改前拒绝。
+- 部署时确保 FNS service token 的最小权限与预期操作一致：只读同步可用 `note_r` + `file_r`；需要经 CallerWiki 保存、创建、改名、删除或管理文件夹时增加最小 `note_w`，即 `note_rw` + `file_r`。不需要 `file_w`、WebSocket 管理面或第二个 vault，绝不把 token 或 FNS URL 暴露给浏览器。
+- 图谱 API 仍是只读且按调用方 `docs:read` 或 `knowledge:read` 授权；浏览器按路由懒加载 `assets/graph.js`、`assets/graph.css` 与同源 Worker。无反代额外静态目录时也由 CallerWiki 同源提供这些资产；CSP 不使用 `unsafe-inline`、`unsafe-eval` 或 `blob:`。公网入口必须保留显式路径 allowlist 中的图谱资产与 `/api/graph`。
+- 若要验证当前机器上的公开候选中合成页面，可使用 `npm run preview` 与 `scripts/folder-graph-qa.py`；该脚本只接受回环地址并写入被 Git 忽略的 `runtime/`。它不连接真实 FNS、生产账户或外部网络，不能替代本部署手册中的真实栈验收。
+
 ## 备份、验证与恢复
 
 ### 备份边界
 
 - 停止 CallerWiki 与 FNS，或使用原子存储快照。CallerWiki 锁被持有时备份工具会拒绝；它不是热备份工具。
-- CallerWiki 备份包含 `vault/`、`.callerwiki-state/`（认证哈希、候选、审核状态、来源/知识项历史、附件 blob）以及其他敏感运行期状态。manifest 只记录相对路径、字节数和 SHA-256。备份本身也需要受限存储。
+- CallerWiki 备份包含 `vault/`、`.callerwiki-state/`（认证哈希、候选、审核状态、来源/知识项历史、附件 blob、`folders` 空目录元数据和 `folderOperations` 移动恢复日志）以及其他敏感运行期状态。manifest 只记录相对路径、字节数和 SHA-256。备份本身也需要受限存储。若存在未完成的文件夹移动，应先继续或回滚并核对 FNS；备份与恢复语义见[备份指南](backup.md)与[文件夹浏览器](folder-explorer.md)。
 - 使用可选存储 overlay 时，备份必须覆盖同一停写时点的活跃内部状态与物理 vault：vault-only 需要命名卷 `/data` 与宿主 `CALLERWIKI_VAULT_DIR`；data-dir-only 需要宿主 `CALLERWIKI_DATA_DIR`；两者同时使用则两个宿主目录都要。对容器 `/data` 运行官方备份会包含当前挂载的两个分支；只复制宿主 vault 或只备份命名卷都不完整。见[存储配置指南](storage-config.md)。
 - FNS 配置与存储是独立权威：停止 FNS 后，按 FNS 自身流程保留 `fns/config`、`fns/storage`、FNS 签名密钥和受保护 service token。同时包含 `.server_uuid` 等 FNS 持久化文件；完整文件集合以上游文档为准。不要把 CallerWiki 备份当作 FNS 备份。
 
@@ -201,6 +209,8 @@ FNS 恢复是独立操作：停止 FNS 后，把 `fns/config` 与 `fns/storage` 
 2. 构建 caller-only 镜像。默认构建不得运行 npm，也不得包含编译器运行时。只有经过条款审查后，才通过挂载单独提供的运行时和 `compose.compiler.yaml` 添加服务器端编译器。
 3. 启动新栈，检查 `ps`、存活/就绪、MCP `tools/list` 和最小只读查询。FNS 使用固定 tag/digest、上游迁移说明和已验证 FNS 备份单独升级；绝不原地降级数据库。
 4. 失败时停止服务，恢复上一镜像和兼容数据备份，然后重新验证。不要从 `itemVersions` 重新发布已撤回知识项；保留墓碑和审计历史。
+
+升级前先查看文件夹浏览器中的未完成操作并继续或回滚；不要带着 `recovery_required` 日志升级或切换数据根。回退后 FNS 仍是原生文件夹与 Markdown 的权威来源，旧版本可能忽略本地 `folders` 元数据；`.callerwiki-state` 的双分支备份必须与 FNS 状态从同一停写时点保留。
 
 增减 `compose.vault.yaml` 或 `compose.data-dir.yaml` 也是数据位置变更：先停 CallerWiki，按[存储配置指南](storage-config.md)的迁移或回滚步骤把当前活跃分支复制到新目标并核对，再启动新配置。不要只移除 overlay 就直接重启，否则可能让命名卷中的旧隐藏镜像与较新的 `.callerwiki-state` 配对。
 
@@ -243,3 +253,4 @@ CALLERWIKI_COMPILER_RUNTIME_DIR=../compiler-runtime \
 - FNS 配套客户端 WebSocket/离线合并和附件 last-write-wins 行为仍属于上游限制。避免并发编辑。
 - 恢复的备份可能包含后来被撤回的状态；必须与当前 FNS 权威来源对账。
 - 可选编译器许可证与外部运行时仍是发布决定，不是本候选发布已清理的依赖。
+- 本仓库没有执行真实 FNS 3.7.2、文件夹移动/回滚故障注入、真实 Docker/Compose、TLS 代理或物理设备验证；图谱/文件夹浏览器只使用回环合成 QA，不等于生产或真实数据验收。
