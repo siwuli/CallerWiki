@@ -101,7 +101,7 @@ FNS service token will be added after the one-time FNS bootstrap below.
    curl -fsS http://127.0.0.1:19000/api/health
    ```
 
-3. Use the FNS 3.7.2 official management interface through a loopback or private
+3. Use the FNS 3.7.2 official management entry/API through a loopback or private
    administrative path to create an isolated automation account, one production
    vault, and a manual **service token** (`issueType=2`). Do not use a login
    token. Grant only the target vault, REST client access, and the minimal
@@ -109,6 +109,11 @@ FNS service token will be added after the one-time FNS bootstrap below.
    `note_r,file_r`, adding `note_w` only if CallerWiki will edit sources. Do
    not grant administrative, other-vault, or attachment-write permission.
    Store the token only in the protected `secrets/fns_token` file.
+
+   The renderer disables the FNS web UI and share ports by default. If the
+   selected FNS version's management interface requires an extra port, expose
+   it temporarily to loopback or a private proxy, complete the bootstrap, then
+   close it and recreate FNS. Never publish the management interface publicly.
 
 4. Disable registration while keeping the same signing keys, recreate FNS, and
    confirm health again:
@@ -228,11 +233,11 @@ conflict handling have not been executed by this candidate's tests.
 From `deploy/` with the stack stopped:
 
 ```sh
-mkdir -p backup
+install -d -m 0700 -o 10001 -g 10001 backup restore
 docker compose $COMPOSE_FILES run --rm --no-deps --entrypoint node \
   -v "$PWD/backup:/backup" callerwiki \
   scripts/backup.ts backup --data /data --out "/backup/callerwiki-<timestamp>"
-tar -C . -czf "backup/fns-<timestamp>.tgz" fns/config fns/storage
+sudo tar -C . -czf "backup/fns-<timestamp>.tgz" fns/config fns/storage
 ```
 
 ### Verify and restore an isolated copy
