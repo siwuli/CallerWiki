@@ -201,14 +201,21 @@
   function askConfirm(title, message, confirmLabel = "确认", danger = false) {
     return new Promise((resolve) => {
       let settled = false;
-      const finish = (value) => {
+      function finish(value) {
         if (settled) return;
         settled = true;
         modal.removeEventListener("close", onClose);
+        modal.removeEventListener("cancel", onCancel);
         if (modal.open) modal.close();
         resolve(value);
-      };
-      const onClose = () => finish(false);
+      }
+      function onClose() {
+        finish(false);
+      }
+      function onCancel(event) {
+        event.preventDefault();
+        finish(false);
+      }
       openModal(
         title,
         `<p>${escapeHtml(message)}</p>
@@ -219,7 +226,15 @@
       );
       $("#confirm-ok", modal).addEventListener("click", () => finish(true));
       $("#confirm-cancel", modal).addEventListener("click", () => finish(false));
-      modal.addEventListener("close", onClose);
+      modal.addEventListener("cancel", onCancel);
+      window.setTimeout(() => {
+        if (settled) return;
+        if (!modal.open) {
+          finish(false);
+          return;
+        }
+        modal.addEventListener("close", onClose);
+      }, 0);
     });
   }
 
@@ -231,23 +246,16 @@
           <div>
             <div class="login-caption"><span class="login-mark">私</span> CallerWiki · 私人知识站</div>
             <h1>把读过的，<br />留成自己的。</h1>
-            <p>人读文档、AI 知识与审核链分开生活。这里没有公开注册，也不提供演示身份快捷入口；只有已配置的本地账户与显式授权的只读 token。</p>
-          </div>
-          <div class="login-foot">
-            凭据只通过运行期环境或 0600 secret 文件配置。<br />
-            当前身份和权限均由服务端验证，页面不可选择或伪造。
           </div>
         </section>
         <section class="login-panel">
-          <h2>进入你的知识库</h2>
-          <p>使用本地 owner 或已由 owner 创建的账户登录。</p>
+          <h2>登录</h2>
           <form id="login-form" novalidate>
             <label class="field"><span>用户名</span><input id="login-username" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
             <label class="field"><span>密码</span><input id="login-password" type="password" name="password" autocomplete="current-password" required /></label>
             <div id="login-error" class="notice danger" role="alert" ${message ? "" : "hidden"}>${escapeHtml(message)}</div>
             <button class="button full-width" type="submit" id="login-submit">登录</button>
           </form>
-          <p class="login-foot">首次引导：在服务器运行 <code>auth-bootstrap</code>，从环境变量或受限 secret 文件读取密码。没有默认密码。</p>
         </section>
       </main>`;
     const form = $("#login-form");
@@ -289,22 +297,20 @@
           <div>
             <div class="login-caption"><span class="login-mark">私</span> CallerWiki · 私人知识站</div>
             <h1>还差一步，<br />确认是你。</h1>
-            <p>该账户已启用 TOTP 双因素认证。密码校验通过后仍不会创建会话，必须再提交当前验证器验证码或一个尚未使用的恢复码。</p>
-          </div>
-          <div class="login-foot">
-            验证码每 30 秒更新一次，不能重复使用。<br />
-            恢复码独立于验证器，每个只能使用一次。
           </div>
         </section>
         <section class="login-panel">
           <h2>双因素验证</h2>
-          <p>输入 6 位 TOTP 验证码；如果验证器不可用，改填一个恢复码。</p>
           <form id="mfa-login-form" novalidate>
-            <label class="field"><span>验证码或恢复码</span><input id="mfa-login-factor" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="6 位验证码 或 XXXX-XXXX-XXXX-XXXX" required /></label>
+            <label class="field"><span>验证码或恢复码</span><input id="mfa-login-factor" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="6 位验证码 / 恢复码" required /></label>
             <div id="mfa-login-error" class="notice danger" role="alert" hidden></div>
             <button class="button full-width" type="submit" id="mfa-login-submit">验证并登录</button>
           </form>
           <button class="button secondary full-width mt-6" type="button" id="mfa-login-back">返回密码登录</button>
+          <details class="help-details">
+            <summary>无法使用验证器？</summary>
+            <p>使用 1 个未使用的恢复码；每个恢复码仅限一次。</p>
+          </details>
         </section>
       </main>`;
     $("#mfa-login-back").addEventListener("click", () => showLogin());
@@ -365,7 +371,7 @@
 
   function docLinkList(ids, emptyText) {
     const docs = ids.map((id) => state.docMap.get(id)).filter(Boolean);
-    if (docs.length === 0) return `<div class="hint">${escapeHtml(emptyText)}</div>`;
+    if (docs.length === 0) return `<div class="empty-inline">${escapeHtml(emptyText)}</div>`;
     return `<div class="mini-doc-list">${docs.map((doc) =>
       `<button type="button" class="tree-doc ${doc.docId === state.currentDoc?.docId ? "active" : ""}" data-doc-id="${escapeHtml(doc.docId)}">${escapeHtml(doc.title)}</button>`
     ).join("")}</div>`;
@@ -376,9 +382,9 @@
     if (!tree) return;
     tree.innerHTML = renderTreeNode(buildSidebarTree(state.docs), 0, state.currentDoc?.docId ?? "");
     const recent = $("#sidebar-recent");
-    if (recent) recent.innerHTML = docLinkList(state.recentIds, "还没有阅读记录");
+    if (recent) recent.innerHTML = docLinkList(state.recentIds, "暂无阅读记录");
     const favorites = $("#sidebar-favs");
-    if (favorites) favorites.innerHTML = docLinkList(state.favoriteIds, "用文档右上角的星标收藏");
+    if (favorites) favorites.innerHTML = docLinkList(state.favoriteIds, "暂无收藏");
     const count = $("#doc-count");
     if (count) count.textContent = String(state.docs.length);
   }
@@ -395,15 +401,15 @@
         <span>${escapeHtml(user?.username ?? state.session.kind)}</span>
         ${dataScopes.length ? `<div class="chip-row mt-6">${dataScopes.map((scope) => `<span class="chip">${escapeHtml(scope)}</span>`).join("")}</div>` : ""}
       </div>
-      ${state.mode === "demo" ? `<label class="demo-picker">演示身份（仅 loopback + 合成数据）
+      ${state.mode === "demo" ? `<label class="demo-picker">演示身份
         <select id="demo-identity">
           ${["alpha-reader", "beta-reader", "gamma-reader", "admin-reviewer"].map((id) => `<option value="${id}" ${id === state.demoPrincipal ? "selected" : ""}>${id}</option>`).join("")}
         </select>
       </label>` : ""}
       <div class="side-actions">
-        <button type="button" class="button secondary small" id="side-theme-toggle">切换主题</button>
-        <button type="button" class="button secondary small" id="side-logout">退出当前会话</button>
-        ${state.mode === "demo" ? `<span class="chip warn">合成演示，不是正式认证</span>` : ""}
+        <button type="button" class="button secondary small" id="side-theme-toggle">主题</button>
+        <button type="button" class="button secondary small" id="side-logout">退出</button>
+        ${state.mode === "demo" ? `<span class="chip warn">合成演示 · 非正式认证</span>` : ""}
       </div>`;
     $("#demo-identity", region)?.addEventListener("change", (event) => {
       state.demoPrincipal = event.target.value;
@@ -436,7 +442,10 @@
     const name = state.route?.segments?.[0] ?? "library";
     const active = name === "doc" ? "library" : name;
     $$("[data-nav]").forEach((link) => {
-      link.classList.toggle("active", link.dataset.nav === active);
+      const isActive = link.dataset.nav === active;
+      link.classList.toggle("active", isActive);
+      if (isActive) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
     });
   }
 
@@ -452,10 +461,10 @@
           </a>
           <form class="global-search" id="global-search" role="search">
             <label class="sr-only" for="global-search-input">搜索知识库</label>
-            <input id="global-search-input" type="search" placeholder="搜索文档或 AI 知识…" autocomplete="off" />
+            <input id="global-search-input" type="search" placeholder="搜索…" autocomplete="off" />
             <span class="keycap" aria-hidden="true">/</span>
           </form>
-          <button type="button" class="button new-doc-button" id="new-doc-btn" title="新建文档">
+          <button type="button" class="button new-doc-button" id="new-doc-btn" title="新建文档" aria-label="新建文档">
             <span class="new-doc-wide">新文档</span><span class="new-doc-compact" aria-hidden="true">＋</span>
           </button>
           <button type="button" class="button secondary context-toggle" id="context-toggle">详情</button>
@@ -466,7 +475,7 @@
         <aside class="sidebar" id="sidebar" aria-label="知识空间导航">
           <section class="side-section">
             <div class="side-heading">知识空间</div>
-            <a class="side-link" data-nav="library" href="#/library"><span>⌂ 全部文档</span><span class="count" id="doc-count">0</span></a>
+            <a class="side-link" data-nav="library" href="#/library"><span>⌂ 文档</span><span class="count" id="doc-count">0</span></a>
             <div id="sidebar-tree"></div>
           </section>
           <section class="side-section">
@@ -480,9 +489,9 @@
           <section class="side-section">
             <div class="side-heading">工作台</div>
             <a class="side-link" data-nav="search" href="#/search"><span>⌕ 搜索</span></a>
-            <a class="side-link" data-nav="ai" href="#/ai"><span>✦ AI 知识</span></a>
+            <a class="side-link" data-nav="ai" href="#/ai"><span>✦ AI知识</span></a>
             <a class="side-link" data-nav="inbox" href="#/inbox"><span>◫ 收件</span></a>
-            <a class="side-link" data-nav="maintenance" href="#/maintenance"><span>⌁ 维护中心</span></a>
+            <a class="side-link" data-nav="maintenance" href="#/maintenance"><span>⌁ 维护</span></a>
           </section>
           <div class="side-foot" id="side-user"></div>
         </aside>
@@ -491,8 +500,9 @@
       </div>
       <button type="button" class="scrim" id="scrim" aria-label="收起侧栏"></button>
       <nav class="mobile-bottom" aria-label="移动端主导航">
-        <a data-nav="library" href="#/library"><span aria-hidden="true">▤</span><span>知识库</span></a>
+        <a data-nav="library" href="#/library"><span aria-hidden="true">▤</span><span>文档</span></a>
         <a data-nav="search" href="#/search"><span aria-hidden="true">⌕</span><span>搜索</span></a>
+        <a data-nav="ai" href="#/ai"><span aria-hidden="true">✦</span><span>AI知识</span></a>
         <a data-nav="inbox" href="#/inbox"><span aria-hidden="true">◫</span><span>收件</span></a>
         <a data-nav="maintenance" href="#/maintenance"><span aria-hidden="true">⌁</span><span>维护</span></a>
       </nav>`;
@@ -595,14 +605,14 @@
     const attrs = doc.appliesTo ?? {};
     const currentRevision = contextDoc?.revision ?? doc.revision;
     const oldBanner = oldRevision
-      ? `<div class="old-banner history-banner"><span>正在阅读历史快照 <strong>r${doc.revision}</strong>；当前版本为 r${currentRevision}。历史不会回退成为当前知识。</span><button type="button" class="button secondary small" id="back-current">回到当前版本</button></div>`
+      ? `<div class="old-banner history-banner"><span>历史快照 <strong>r${doc.revision}</strong> · 当前 r${currentRevision}</span><button type="button" class="button secondary small" id="back-current">回到当前版本</button></div>`
       : "";
     const actions = oldRevision
       ? ""
       : `<div class="article-actions">
           ${hasCapability("docs:write") ? `<button type="button" class="button secondary small" id="edit-doc-btn">编辑</button>` : ""}
           <button type="button" class="button secondary small" id="favorite-doc-btn" aria-pressed="${isFavorite ? "true" : "false"}">${isFavorite ? "★ 已收藏" : "☆ 收藏"}</button>
-          <button type="button" class="button secondary small mobile-context-button" id="mobile-context-btn">属性 · 附件</button>
+          <button type="button" class="button secondary small mobile-context-button" id="mobile-context-btn">详情</button>
           ${hasCapability("docs:write") ? `<button type="button" class="button ghost small" id="rename-doc-btn">改名</button>` : ""}
           ${hasCapability("docs:write") ? `<button type="button" class="button ghost small danger" id="delete-doc-btn">删除</button>` : ""}
         </div>`;
@@ -658,9 +668,9 @@
       <div><dt>类型</dt><dd>${escapeHtml(doc.type)}</dd></div>
       <div><dt>访问范围</dt><dd><div class="chip-row">${(doc.access ?? []).map((scope) => `<span class="chip">${escapeHtml(scope)}</span>`).join("")}</div></dd></div>
       <div><dt>适用范围</dt><dd><div class="chip-row">${Object.entries(doc.appliesTo ?? {}).map(([key, value]) => `<span class="chip accent">${escapeHtml(key)}=${escapeHtml(value)}</span>`).join("")}</div></dd></div>
-      <div><dt>附件（受保护预览）</dt><dd>${attachments.length
+      <div><dt>附件</dt><dd>${attachments.length
         ? attachments.map((file) => `<button type="button" class="attachment-link" data-attachment-sha="${escapeHtml(file.sha256)}" data-attachment-name="${escapeHtml(file.name)}" data-doc-id="${escapeHtml(doc.docId)}">${escapeHtml(file.name)} · ${Math.ceil(file.size / 1024)} KB</button>`).join("<br />")
-        : `<span class="hint">当前版本没有附件引用</span>`}</dd></div>
+        : `<span class="empty-inline">无附件</span>`}</dd></div>
     </dl>`;
   }
 
@@ -681,7 +691,7 @@
       <div id="context-body"></div>`;
     panel.innerHTML = `
       <div class="context-head">
-        <h2>文档上下文</h2>
+        <h2>文档详情</h2>
         <button type="button" class="icon-button" id="close-context" aria-label="关闭文档上下文">×</button>
       </div>
       ${tabButtons}`;
@@ -698,18 +708,16 @@
       const renderGroup = (heading, items, empty) => `<div class="side-heading">${heading}</div>
         <div class="ref-list">${items.length
           ? items.map((entry) => `<button type="button" class="ref-link" data-doc-id="${escapeHtml(entry.docId)}">${escapeHtml(entry.title)}</button>`).join("")
-          : `<div class="hint">${empty}</div>`}</div>`;
+          : `<div class="empty-inline">${empty}</div>`}</div>`;
       body.innerHTML = `
-        ${renderGroup("链接到本文", doc.backlinks ?? [], "没有可读文档链接到本文")}
-        ${renderGroup("本文链接到", doc.outlinks ?? [], "本文没有已解析的 Wiki 链接")}
-        <p class="context-note">引用只显示当前主体有权读取的文档；未解析、未授权与已删除文档不会出现在这里。</p>`;
+        ${renderGroup("链接到本文", doc.backlinks ?? [], "暂无反向链接")}
+        ${renderGroup("本文链接到", doc.outlinks ?? [], "暂无链接")}`;
     };
     const showHistory = async () => {
       body.innerHTML = `<div class="loading-state">正在读取修订…</div>`;
       try {
         const revisions = await api(`/api/docs/${encodeURIComponent(doc.docId)}/history`);
-        body.innerHTML = `<p class="context-note">所有修订只是只读快照；历史发布值不会进入当前搜索、上下文包或 MCP 资源。</p>
-          <div class="ref-list">${revisions.map((entry) =>
+        body.innerHTML = `<div class="ref-list">${revisions.map((entry) =>
             `<button type="button" class="history-link ${entry.revision === state.currentDocForContext?.revision ? "current" : ""}" data-history-revision="${entry.revision}">
               <strong>r${entry.revision}${entry.present ? "" : " · 已删除"}</strong>
               <span>${escapeHtml(entry.title)} · ${escapeHtml(formatDate(entry.createdAt))}${entry.change ? ` · ${escapeHtml(entry.change)}` : ""}</span>
@@ -776,16 +784,16 @@
     main.innerHTML = `
       <div class="editor-head">
         <div>
-          <div class="eyebrow">编辑 Markdown · 稳定 ID ${escapeHtml(doc.docId)}</div>
+          <div class="eyebrow">编辑 · ${escapeHtml(doc.docId)}</div>
           <h1>${escapeHtml(doc.title)}</h1>
         </div>
         <div class="editor-toolbar">
           <button type="button" class="button secondary small" id="editor-cancel">取消</button>
-          <button type="button" class="button secondary small" id="editor-preview">预览渲染</button>
-          <button type="button" class="button small" id="editor-save">保存到 FNS</button>
+          <button type="button" class="button secondary small" id="editor-preview">预览</button>
+          <button type="button" class="button small" id="editor-save">保存</button>
         </div>
       </div>
-      <div class="notice" id="editor-notice">保存必须经过 FNS revision 条件写；失败或冲突时这份草稿不会被服务器覆盖，仍留在当前文本框。</div>
+      <div class="notice" id="editor-notice" role="status" hidden></div>
       <textarea class="editor-draft" id="editor-text" spellcheck="false" aria-label="Markdown 正文编辑器"></textarea>
       <div id="editor-preview-box" class="editor-preview" hidden></div>
       <div id="conflict-zone" hidden></div>`;
@@ -808,7 +816,7 @@
         body: { docId: doc.docId, content: $("#editor-text").value }
       });
       box.hidden = false;
-      box.innerHTML = `<div class="eyebrow">安全预览</div><div class="markdown-body">${rendered.html}</div>`;
+      box.innerHTML = `<div class="eyebrow">预览</div><div class="markdown-body">${rendered.html}</div>`;
       box.scrollIntoView({ block: "start", behavior: "smooth" });
     } catch (error) {
       toast(error.message, "error");
@@ -831,19 +839,21 @@
     saveButton.disabled = true;
     saveButton.textContent = "保存中…";
     notice.className = "notice";
-    notice.textContent = "正在写入 FNS 并验证完整快照；请勿关闭页面。";
+    notice.hidden = false;
+    notice.textContent = "正在保存…";
     try {
       const saved = await api(`/api/docs/${encodeURIComponent(doc.docId)}`, {
         method: "PUT",
         body: { baseRevision: state.currentDoc.revision, content: textarea.value }
       });
       state.currentDoc = saved;
-      toast("已保存到 FNS 并更新本地快照。", "success");
+      toast("已保存。", "success");
       navigateToDoc(doc.docId);
     } catch (error) {
       saveButton.disabled = false;
-      saveButton.textContent = "保存到 FNS";
+      saveButton.textContent = "保存";
       if (error.status === 409) {
+        notice.hidden = true;
         await showEditorConflict(doc, error, textarea.value);
       } else {
         notice.className = "notice danger";
@@ -875,7 +885,7 @@
     zone.hidden = false;
     zone.innerHTML = `
       <div class="conflict-banner">
-        <div><strong>保存被 revision 冲突拒绝，未覆盖远端内容。</strong><br />${escapeHtml(error.message)} 你的草稿仍在编辑框中。</div>
+        <div><strong>保存冲突，未覆盖远端。</strong> ${escapeHtml(error.message)} 草稿已保留。</div>
       </div>
       ${server
         ? `<div class="conflict-grid">
@@ -883,10 +893,10 @@
             <div class="conflict-pane"><h3>服务器当前 r${server.revision}</h3><pre>${escapeHtml(server.content)}</pre></div>
           </div>
           <div class="article-actions">
-            <button type="button" class="button secondary small" id="conflict-load-server">载入服务器版本（丢弃我的草稿）</button>
-            <button type="button" class="button secondary small" id="conflict-keep-draft">保留草稿并继续手动合并</button>
+            <button type="button" class="button secondary small" id="conflict-load-server">丢弃草稿并载入</button>
+            <button type="button" class="button secondary small" id="conflict-keep-draft">保留草稿</button>
           </div>`
-        : `<p class="hint">当前远端版本不可读取或已被删除；草稿保留在编辑框，不会自动重写。</p>`}`;
+        : `<p>远端版本不可读，草稿已保留。</p>`}`;
     zone.scrollIntoView({ block: "start", behavior: "smooth" });
     $("#conflict-load-server")?.addEventListener("click", () => {
       $("#editor-text").value = server.content;
@@ -913,24 +923,23 @@
     }
     const scopes = accessScopeChoices();
     openModal(
-      "新建自己的文档",
+      "新建文档",
       `<form id="new-doc-form" novalidate>
-        <p class="hint">创建会直接写入 FNS（createOnly），然后验证完整快照。只有你确认属于自己且有权访问的范围才能创建；不会覆盖已有路径。</p>
         <div class="form-grid">
-          <label class="field full"><span>FNS 路径</span><input id="new-path" type="text" placeholder="notes/个人/新文档.md" value="notes/个人/新文档.md" autocomplete="off" required /><small>中文普通路径可用；不能遍历、不能绝对路径，必须在保留目录之外。</small></label>
+          <label class="field full"><span>路径</span><input id="new-path" type="text" placeholder="notes/个人/新文档.md" value="notes/个人/新文档.md" autocomplete="off" required /></label>
           <label class="field"><span>标题</span><input id="new-title" type="text" required /></label>
           <label class="field"><span>类型</span><select id="new-type"><option value="note">note</option><option value="manual">manual</option><option value="reference">reference</option><option value="meeting">meeting</option></select></label>
           <div class="field"><span class="field-label">访问范围</span><div class="check-row">${scopes.map((scope, index) => `<label><input type="checkbox" name="new-access" value="${escapeHtml(scope)}" ${index === 0 ? "checked" : ""} />${escapeHtml(scope)}</label>`).join("")}</div></div>
-          <label class="field"><span>适用范围</span><input id="new-applies" type="text" placeholder="product=aurora,region=north" required /><small>每行/逗号分隔 key=value。</small></label>
-          <label class="field full"><span>正文（Markdown，不需写 frontmatter）</span><textarea id="new-content" class="editor-draft new-doc-content"># 新文档
+          <label class="field"><span>适用范围</span><input id="new-applies" type="text" placeholder="product=aurora,region=north" required /></label>
+          <label class="field full"><span>正文（Markdown）</span><textarea id="new-content" class="editor-draft new-doc-content"># 新文档
 
 </textarea></label>
         </div>
-        <label class="check-row"><input type="checkbox" id="new-confirm" /><span>我确认：这是我自己确认的新文档，且访问范围属于我有权的范围。</span></label>
+        <label class="check-row"><input type="checkbox" id="new-confirm" /><span>这是我的新文档，且访问范围在授权内。</span></label>
         <div id="new-doc-error" class="notice danger" role="alert" hidden></div>
         <div class="modal-actions">
           <button type="button" class="button secondary" data-close-modal>取消</button>
-          <button type="submit" class="button" id="new-doc-submit">创建并写入 FNS</button>
+          <button type="submit" class="button" id="new-doc-submit">创建</button>
         </div>
       </form>`,
       { wide: true }
@@ -963,7 +972,7 @@
           }
         });
         closeModal();
-        toast("新文档已写入 FNS，稳定 ID 已随 frontmatter 保存。", "success");
+        toast("已创建。", "success");
         await refreshDocs();
         navigator(`doc/${encodeURIComponent(created.docId)}`);
       } catch (error) {
@@ -977,14 +986,13 @@
 
   function openRenameDialog(doc) {
     openModal(
-      "更改文档路径",
+      "改名",
       `<form id="rename-form" novalidate>
-        <p class="hint">改名会调用 FNS 条件改名接口并带当前 revision。稳定 ID 写在 Markdown frontmatter 中，不随路径或 FNS 内部 ID 改变。</p>
-        <label class="field"><span>新的 FNS 相对路径</span><input id="rename-path" type="text" value="${escapeHtml(doc.path.replace(/^vault\//, ""))}" autocomplete="off" required /></label>
+        <label class="field"><span>新路径</span><input id="rename-path" type="text" value="${escapeHtml(doc.path.replace(/^vault\//, ""))}" autocomplete="off" required /></label>
         <div id="rename-error" class="notice danger" role="alert" hidden></div>
         <div class="modal-actions">
           <button type="button" class="button secondary" data-close-modal>取消</button>
-          <button type="submit" class="button" id="rename-submit">确认改名</button>
+          <button type="submit" class="button" id="rename-submit">改名</button>
         </div>
       </form>`
     );
@@ -1000,7 +1008,7 @@
           body: { baseRevision: doc.revision, path: $("#rename-path").value }
         });
         closeModal();
-        toast("文档路径已改名，稳定 ID 保持不变。", "success");
+        toast("已改名，稳定 ID 不变。", "success");
         await refreshDocs();
         navigator(`doc/${encodeURIComponent(renamed.docId)}`);
       } catch (error) {
@@ -1015,7 +1023,7 @@
   async function deleteDocument(doc) {
     const confirmed = await askConfirm(
       "删除这篇文档？",
-      `将通过 FNS 条件删除「${doc.title}」，引用它的已发布 AI 知识会立即自动撤回并留下墓碑。历史快照仍保留作审计，但不再可读。`,
+      `删除「${doc.title}」？引用它的已发布 AI 知识会立即撤回，历史快照不再可读。`,
       "删除并立即撤回",
       true
     );
@@ -1056,7 +1064,7 @@
         </li>`).join("")}
       </ul>
       <div class="result-actions">
-        <button type="button" class="button secondary small" data-open-item="${escapeHtml(item.itemId)}">精确取项</button>
+        <button type="button" class="button secondary small" data-open-item="${escapeHtml(item.itemId)}">查看详情</button>
       </div>
     </article>`;
   }
@@ -1099,16 +1107,30 @@
     const main = $("#main");
     main.innerHTML = `
       <header class="page-heading">
-        <div><div class="eyebrow">私人知识站</div><h1>知识库</h1><p>从左侧目录进入阅读；正文、属性、引用、修订与审核各自分开。共有 ${docs.length} 篇当前可读文档。</p></div>
-        ${hasCapability("docs:write") ? `<button type="button" class="button" id="library-new-doc">＋ 新建自己的文档</button>` : ""}
+        <div><div class="eyebrow">私人知识站</div><h1>知识库</h1></div>
       </header>
       ${recent.length ? `<section class="section-block"><div class="section-title-row"><h2>接着读</h2></div><div class="doc-list">${recent.map((doc) => `<article class="result-card"><div class="result-title-row"><h2>${escapeHtml(doc.title)}</h2><span class="chip">r${doc.revision}</span></div><p class="result-statement">${escapeHtml(doc.path.replace(/^vault\//, ""))}</p><div class="result-actions"><button type="button" class="button secondary small" data-doc-id="${escapeHtml(doc.docId)}">继续阅读</button></div></article>`).join("")}</div></section>` : ""}
       <section class="section-block">
-        <div class="section-title-row"><h2>全部可读文档</h2><span class="hint">按路径分组</span></div>
-        ${docs.length ? `<div class="doc-list">${docs.map((doc) => `<article class="result-card"><div class="result-title-row"><h2>${escapeHtml(doc.title)}</h2><span class="chip">${escapeHtml(doc.type)}</span><span class="chip">r${doc.revision}</span></div><p class="result-statement">${escapeHtml(breadcrumbPath(doc.path))}</p><div class="result-actions"><button type="button" class="button secondary small" data-doc-id="${escapeHtml(doc.docId)}">阅读文档</button></div></article>`).join("")}</div>` : `<div class="empty-state"><h2>还没有可读文档</h2><p>完成 FNS 同步后，具有合法稳定 ID 与 scope 的 Markdown 会出现在这里。</p></div>`}
-      </section>`;
+        <div class="section-title-row"><h2>全部可读文档</h2><span class="chip">${docs.length}</span></div>
+        ${docs.length ? `<div class="doc-list">${docs.map((doc) => `<article class="result-card"><div class="result-title-row"><h2>${escapeHtml(doc.title)}</h2><span class="chip">${escapeHtml(doc.type)}</span><span class="chip">r${doc.revision}</span></div><p class="result-statement">${escapeHtml(breadcrumbPath(doc.path))}</p><div class="result-actions"><button type="button" class="button secondary small" data-doc-id="${escapeHtml(doc.docId)}">阅读文档</button></div></article>`).join("")}</div>` : `<div class="empty-state"><h2>还没有可读文档</h2>${hasCapability("review:write") ? `<button type="button" class="button secondary small" id="library-sync-btn">同步 FNS</button>` : `<button type="button" class="button secondary small" id="library-refresh-btn">刷新</button>`}</div>`}
+        </section>`;
     document.title = "知识库 · CallerWiki Wiki";
-    $("#library-new-doc")?.addEventListener("click", openNewDocDialog);
+    $("#library-sync-btn")?.addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await api("/api/fns/sync", { method: "POST", body: {} });
+        await refreshDocs();
+        renderLibraryHome();
+      } catch (error) {
+        button.disabled = false;
+        toast(error.message, "error");
+      }
+    });
+    $("#library-refresh-btn")?.addEventListener("click", async () => {
+      await refreshDocs();
+      renderLibraryHome();
+    });
   }
 
   async function renderSearch(params) {
@@ -1126,13 +1148,13 @@
     $("#global-search-input").value = current.q;
     const main = $("#main");
     main.innerHTML = `
-      <header class="page-heading"><div><div class="eyebrow">只读查询</div><h1>搜索</h1><p>确定性中文短词/别名与精确 appliesTo 过滤。结果只来自已审核当前项；原文链接会带你回到对应 Markdown 快照。</p></div></header>
+      <header class="page-heading"><div><div class="eyebrow">只读查询</div><h1>搜索</h1></div></header>
       <form class="search-form" id="search-form">
-        <label class="field search-query"><span>查询</span><input id="search-q" type="search" value="${escapeHtml(current.q)}" placeholder="如：默认端口、发布流程、aurora.gateway.default-port" /></label>
+        <label class="field search-query"><span>查询</span><input id="search-q" type="search" value="${escapeHtml(current.q)}" placeholder="关键词或别名" /></label>
         <label class="field"><span>product</span><input id="search-product" type="text" value="${escapeHtml(current.product)}" placeholder="aurora" /></label>
         <label class="field"><span>region</span><input id="search-region" type="text" value="${escapeHtml(current.region)}" placeholder="north" /></label>
         <button type="submit" class="button search-submit">搜索</button>
-        <div class="checks"><label><input type="checkbox" id="search-stale" ${current.stale ? "checked" : ""} /> 显式包含 stale / source-missing</label><span class="hint">空查询将按当前权限列出所有已发布项。</span></div>
+        <div class="checks"><label title="包含 stale / source-missing"><input type="checkbox" id="search-stale" ${current.stale ? "checked" : ""} /> 包含过期项</label></div>
       </form>
       <div class="result-meta" id="search-summary">正在搜索…</div>
       <div class="article-actions" id="search-actions" hidden><button type="button" class="button secondary small" id="context-pack-btn">生成上下文包</button></div>
@@ -1153,11 +1175,11 @@
     if (current.stale) query.set("includeStale", "true");
     try {
       const response = await api(`/api/search?${query}`);
-      $("#search-summary").textContent = `命中 ${response.total} 项；因 stale/source-missing 排除 ${response.excludedStaleCount} 项。`;
+      $("#search-summary").textContent = `命中 ${response.total} · 排除过期 ${response.excludedStaleCount}`;
       $("#search-actions").hidden = false;
       $("#search-results").innerHTML = response.results.length
         ? `<div class="search-results">${response.results.map(itemCard).join("")}</div>`
-        : `<div class="empty-state"><h2>没有匹配的当前知识</h2><p>可以换一个中文短词、精确别名，或调整适用范围。旧版本与已撤回内容不会作为当前结果回退。</p></div>`;
+        : `<div class="empty-state"><h2>没有匹配的当前知识</h2><a class="button secondary small" href="#/search">清空筛选</a></div>`;
       attachResultButtons(main);
       $("#context-pack-btn").addEventListener("click", async () => {
         try {
@@ -1182,18 +1204,22 @@
     const stale = params.get("stale") === "1";
     const main = $("#main");
     main.innerHTML = `
-      <header class="page-heading"><div><div class="eyebrow">发布状态</div><h1>AI 知识</h1><p>这里只展示已通过审核并发布的当前条目。证据、适用范围、版本与时效状态都来自真实只读 API；stale 条目默认不进入结果。</p></div>
-        <a class="button secondary" href="#/ai${stale ? "" : "?stale=1"}">${stale ? "只看 fresh" : "诊断 stale"}</a>
+      <header class="page-heading"><div><div class="eyebrow">发布状态</div><h1>AI 知识</h1></div>
+        <a class="button secondary" href="#/ai${stale ? "" : "?stale=1"}">${stale ? "只看当前" : "包含过期"}</a>
       </header>
       <div id="ai-status" class="result-meta">正在读取发布状态…</div>
       <div id="ai-results"></div>`;
     try {
       const response = await api(`/api/search?includeStale=${stale ? "true" : "false"}${stale ? "&q=" : "&q="}`);
-      $("#ai-status").innerHTML = `<span class="chip teal">当前显示 ${response.results.length}</span><span class="chip ${response.excludedStaleCount ? "warn" : ""}">默认排除 stale ${response.excludedStaleCount}</span><span class="chip">只读 · 无写入按钮</span>`;
+      const emptyAction = hasCapability("review:write")
+        ? `<a class="button secondary small" href="#/maintenance">去维护中心</a>`
+        : `<button type="button" class="button secondary small" id="ai-refresh-btn">刷新</button>`;
+      $("#ai-status").innerHTML = `<span class="chip teal">当前 ${response.results.length}</span><span class="chip ${response.excludedStaleCount ? "warn" : ""}">排除过期 ${response.excludedStaleCount}</span>`;
       $("#ai-results").innerHTML = response.results.length
         ? `<div class="search-results">${response.results.map(itemCard).join("")}</div>`
-        : `<div class="empty-state"><h2>还没有已发布知识</h2><p>维护中心完成编译与人工审核后，当前事实、关系和手册会出现在这里。候选、隔离内容与历史发布值不会出现。</p></div>`;
+        : `<div class="empty-state"><h2>还没有已发布知识</h2>${emptyAction}</div>`;
       attachResultButtons(main);
+      $("#ai-refresh-btn")?.addEventListener("click", () => void renderAI(params));
     } catch (error) {
       renderError(error, () => void renderAI(params));
     }
@@ -1209,12 +1235,12 @@
       never: "尚未同步"
     }[status.state] ?? status.state;
     return `<div class="stat-grid">
-      <div class="stat"><span>FNS 状态</span><strong>${escapeHtml(stateLabel)}</strong><small>仅显示内部状态；不展示 URL 或 token</small></div>
-      <div class="stat"><span>当前快照笔记</span><strong>${status.notes ?? 0}</strong><small>${status.attachments ?? 0} 个受保护附件</small></div>
+      <div class="stat"><span>FNS 状态</span><strong>${escapeHtml(stateLabel)}</strong></div>
+      <div class="stat"><span>笔记</span><strong>${status.notes ?? 0}</strong><small>附件 ${status.attachments ?? 0}</small></div>
       <div class="stat"><span>最近成功</span><strong class="stat-date">${escapeHtml(formatDate(status.lastSuccessAt))}</strong><small>最近尝试 ${escapeHtml(formatDate(status.lastAttemptAt))}</small></div>
-      <div class="stat"><span>自动撤回</span><strong>${status.autoWithdrawn ?? 0}</strong><small>删除/降权时立即失效</small></div>
+      <div class="stat"><span>自动撤回</span><strong>${status.autoWithdrawn ?? 0}</strong></div>
     </div>
-    ${status.state === "error" ? `<div class="notice danger"><strong>${escapeHtml(status.lastError?.code ?? "FNS_SYNC_ERROR")}</strong>：${escapeHtml(status.lastError?.message ?? "同步失败")}。旧快照仍是当前可确认的来源，不会把部分页当删除。</div>` : ""}
+    ${status.state === "error" ? `<div class="notice danger"><strong>${escapeHtml(status.lastError?.code ?? "FNS_SYNC_ERROR")}</strong>：${escapeHtml(status.lastError?.message ?? "同步失败")}。已保留上一完整快照。</div>` : ""}
     ${status.needsRepair?.length ? `<div class="panel-box"><h3>待修复稳定 ID</h3><div class="table-list">${status.needsRepair.map((item) => `<div class="table-row"><div><strong>${escapeHtml(item.path)}</strong><small>${escapeHtml(item.code)}</small></div></div>`).join("")}</div></div>` : ""}`;
   }
 
@@ -1225,7 +1251,7 @@
     state.oldRevision = null;
     updateNav();
     const main = $("#main");
-    main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">收件</div><h1>待处理与最近状态</h1><p>这里把需要你关注的审核待办、来源一致性与最近阅读集中在一起；不把编辑、搜索、审核堆到同一个页面。</p></div></header><div id="inbox-body"><div class="loading-state">正在整理收件…</div></div>`;
+    main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">待处理</div><h1>收件</h1></div></header><div id="inbox-body"><div class="loading-state">正在载入…</div></div>`;
     try {
       const [status, pending] = await Promise.all([
         api("/api/fns/status").catch((error) => ({ error: error.message })),
@@ -1233,14 +1259,14 @@
       ]);
       const recent = state.recentIds.map((id) => state.docMap.get(id)).filter(Boolean);
       $("#inbox-body").innerHTML = `
-        <section class="section-block"><div class="section-title-row"><h2>来源状态</h2><a class="button secondary small" href="#/maintenance">进入维护中心</a></div>
+        <section class="section-block"><div class="section-title-row"><h2>来源状态</h2><a class="button secondary small" href="#/maintenance">维护中心</a></div>
           ${status.error ? `<div class="notice warn">${escapeHtml(status.error)}</div>` : fnsStatusMarkup(status)}</section>
-        <section class="section-block"><div class="section-title-row"><h2>审核待办</h2>${hasCapability("review:write") ? `<span class="chip ${pending.length ? "warn" : "teal"}">${pending.length} 条 pending</span>` : `<span class="chip">当前身份只看收件</span>`}</div>
+        <section class="section-block"><div class="section-title-row"><h2>审核待办</h2>${hasCapability("review:write") ? `<span class="chip ${pending.length ? "warn" : "teal"}">${pending.length} 条待审</span>` : `<span class="chip">只读</span>`}</div>
           ${hasCapability("review:write")
-            ? (pending.length ? `<div class="queue-list">${pending.slice(0, 4).map((candidate) => `<article class="result-card"><div class="result-title-row"><span class="chip ${candidate.quarantined ? "danger" : "accent"}">${candidate.quarantined ? "已隔离" : candidate.operation}</span><h2>${escapeHtml(candidate.title)}</h2></div><p class="result-statement">${escapeHtml(candidate.statement)}</p><div class="result-actions"><a class="button secondary small" href="#/maintenance">去审核</a></div></article>`).join("")}</div>` : `<div class="empty-state"><h2>没有待审候选</h2><p>在维护中心编译来源后，候选会在这里提醒。</p></div>`)
-            : `<div class="notice">当前身份没有 review:write 权限；这里只显示来源状态和最近阅读，不提供审核按钮。</div>`}
+            ? (pending.length ? `<div class="queue-list">${pending.slice(0, 4).map((candidate) => `<article class="result-card"><div class="result-title-row"><span class="chip ${candidate.quarantined ? "danger" : "accent"}">${candidate.quarantined ? "已隔离" : candidate.operation}</span><h2>${escapeHtml(candidate.title)}</h2></div><p class="result-statement">${escapeHtml(candidate.statement)}</p><div class="result-actions"><a class="button secondary small" href="#/maintenance">去审核</a></div></article>`).join("")}</div>` : `<div class="empty-state"><h2>暂无待审候选</h2><a class="button secondary small" href="#/maintenance">编译来源</a></div>`)
+            : `<div class="notice">当前身份无审核权限。</div>`}
         </section>
-        <section class="section-block"><div class="section-title-row"><h2>最近阅读</h2></div>${recent.length ? `<div class="doc-list">${recent.map((doc) => `<article class="result-card"><div class="result-title-row"><h2>${escapeHtml(doc.title)}</h2><span class="chip">r${doc.revision}</span></div><div class="result-actions"><button class="button secondary small" type="button" data-doc-id="${escapeHtml(doc.docId)}">继续阅读</button></div></article>`).join("")}</div>` : `<div class="hint">还没有阅读记录。</div>`}</section>`;
+        <section class="section-block"><div class="section-title-row"><h2>最近阅读</h2></div>${recent.length ? `<div class="doc-list">${recent.map((doc) => `<article class="result-card"><div class="result-title-row"><h2>${escapeHtml(doc.title)}</h2><span class="chip">r${doc.revision}</span></div><div class="result-actions"><button class="button secondary small" type="button" data-doc-id="${escapeHtml(doc.docId)}">继续阅读</button></div></article>`).join("")}</div>` : `<div class="empty-inline">暂无阅读记录</div>`}</section>`;
     } catch (error) {
       renderError(error, () => void renderInbox());
       return;
@@ -1263,7 +1289,7 @@
       <div class="chip-row">${Object.entries(candidate.appliesTo ?? {}).map(([key, value]) => `<span class="chip">${escapeHtml(key)}=${escapeHtml(value)}</span>`).join("")}${candidate.quarantineReasons.map((reason) => `<span class="chip danger">${escapeHtml(reason)}</span>`).join("")}</div>
       ${candidate.evidence?.length ? `<ul class="evidence-list">${candidate.evidence.map((evidence) => `<li class="evidence"><code>${escapeHtml(evidence.locator)}</code><br />${escapeHtml(evidence.quote)}</li>`).join("")}</ul>` : ""}
       ${candidate.status === "pending" ? `<div class="result-actions"><button type="button" class="button secondary small" data-candidate-diff="${escapeHtml(candidate.id)}">查看差异</button><button type="button" class="button secondary small" data-candidate-reject="${escapeHtml(candidate.id)}">拒绝</button><button type="button" class="button small" data-candidate-approve="${escapeHtml(candidate.id)}" ${candidate.quarantined ? "disabled" : ""}>通过并${candidate.operation === "withdraw" ? "撤回" : "发布"}</button></div>
-        <div class="queue-reason"><label class="sr-only" for="candidate-reason-${escapeHtml(candidate.id)}">审核原因</label><input id="candidate-reason-${escapeHtml(candidate.id)}" type="text" placeholder="审核原因（建议填写；通过/拒绝前人工复核证据）" /></div>` : `<div class="result-meta"><span>状态：${escapeHtml(candidate.status)}</span>${candidate.reason ? `<span>${escapeHtml(candidate.reason)}</span>` : ""}</div>`}
+        <div class="queue-reason"><label class="sr-only" for="candidate-reason-${escapeHtml(candidate.id)}">审核原因</label><input id="candidate-reason-${escapeHtml(candidate.id)}" type="text" placeholder="审核原因（可选）" /></div>` : `<div class="result-meta"><span>状态：${escapeHtml(candidate.status)}</span>${candidate.reason ? `<span>${escapeHtml(candidate.reason)}</span>` : ""}</div>`}
     </article>`;
   }
 
@@ -1277,16 +1303,16 @@
     }
     const currentMarkup = current
       ? current.status === "withdrawn"
-        ? `<p><span class="chip danger">withdrawn</span> v${current.currentVersion} · 旧正文已清空（只保留墓碑）</p>`
+        ? `<p><span class="chip danger">已撤回</span> v${current.currentVersion} · 旧正文已清空</p>`
         : `<p>${escapeHtml(current.statement)}</p><div class="result-meta"><span class="chip teal">${escapeHtml(current.freshness)}</span><span>v${current.currentVersion}</span><span>${escapeHtml(current.title)}</span></div>`
-      : `<p class="hint">${escapeHtml(currentError || "当前没有已发布版本（新知识项）")}</p>`;
+      : `<p class="empty-inline">${escapeHtml(currentError || "暂无已发布版本")}</p>`;
     openModal(
-      "候选差异与人工审核依据",
+      "候选差异",
       `<div class="diff-grid">
         <div class="diff-box"><h3>当前已发布版本</h3>${currentMarkup}</div>
         <div class="diff-box"><h3>${candidate.operation === "withdraw" ? "建议撤回" : "建议发布"} · v${candidate.proposedVersion}</h3><p>${escapeHtml(candidate.statement)}</p><div class="result-meta"><span class="chip accent">${escapeHtml(candidate.operation)}</span><span>${escapeHtml(candidate.itemKey)}</span></div><ul class="evidence-list">${candidate.evidence.map((evidence) => `<li class="evidence"><code>${escapeHtml(evidence.locator)}</code><br />${escapeHtml(evidence.quote)}</li>`).join("")}</ul></div>
       </div>
-      <p class="context-note">通过前服务端会再次核对当前源 revision、证据行/哈希与知识项版本；版本已变化或来源被隔离的候选会被拒绝。</p>`,
+      <details class="help-details"><summary>审核校验</summary><p>通过时会再次校验来源 revision、证据与知识项版本；失效候选会被拒绝。</p></details>`,
       { wide: true }
     );
   }
@@ -1297,15 +1323,13 @@
     }
     if (status.mode === "demo-mock") {
       return `<section class="section-block panel-box"><div class="section-title-row"><h2>真实模型编译</h2><span class="chip">demo · deterministic-mock-v1</span></div>
-        <p class="hint">当前为本地合成 demo。编译按钮只运行确定性 mock，不调用模型，也不会向外发送任何来源；真实 AtomicStrata 编译器未配置。</p></section>`;
+        <div class="chip-row"><span class="chip">仅 mock</span><span class="chip">不发送来源</span></div></section>`;
     }
     if (!status.available) {
       const callerAvailable = status.callerModelWorkflow?.available === true;
-      return `<section class="section-block panel-box"><div class="section-title-row"><h2>服务器模型编译（可选）</h2><span class="chip danger">服务器编译器未启用</span></div>
-        <p>${escapeHtml(status.message)}</p>
-        <div class="chip-row">${(status.unavailableReasons ?? []).map((reason) => `<span class="chip danger">${escapeHtml(reason)}</span>`).join("")}</div>
-        ${callerAvailable ? `<div class="notice teal" id="caller-model-available-status" role="status"><strong>调用方模型仍可用，无需服务器模型或 API key。</strong> 任意兼容的 MCP 客户端都可以连接私有 <code>/mcp</code>，使用客户端自己的模型完成查询、条件写源、提案和独立审核；服务器不会调用模型或读取客户端模型凭据。</div>` : ""}
-        <p class="hint">服务器编译器未安装或未配置时不会回退到 mock，也没有可用的服务器编译按钮；人工审核队列和调用方 MCP 流程照常可用。</p></section>`;
+      return `<section class="section-block panel-box"><div class="section-title-row"><h2>真实模型编译</h2><span class="chip danger">服务器编译器未启用</span></div>
+        ${callerAvailable ? `<div class="notice teal" id="caller-model-available-status" role="status"><span><strong>调用方模型仍可用，无需服务器模型或 API key</strong> · <code>/mcp</code></span></div>` : ""}
+        <details class="help-details"><summary>诊断详情</summary><p>${escapeHtml(status.message)}</p><div class="chip-row">${(status.unavailableReasons ?? []).map((reason) => `<span class="chip danger">${escapeHtml(reason)}</span>`).join("")}</div></details></section>`;
     }
     const consent = status.consent ?? {};
     const active = consent.active === true;
@@ -1325,12 +1349,12 @@
             <span>${escapeHtml(entry.title)}</span><span class="chip">${escapeHtml(entry.docId)} · r${entry.revision}</span>
             ${entry.reasons.map((reason) => `<span class="chip danger">${escapeHtml(reason)}</span>`).join("")}</label>`;
         }).join("")}</div>`
-      : `<p class="hint">当前没有可选的已同步来源。</p>`;
+      : `<div class="empty-inline">暂无可选来源</div>`;
     const stateLabels = {
       active: "已同意本次 revision",
       missing: "尚未同意",
       revoked: "已撤销",
-      stale: "来源已变化，需要重新确认"
+      stale: "来源已变化"
     };
     const consentState = typeof consent.state === "string" ? consent.state : "missing";
     const consentLabel = stateLabels[consentState] ?? consentState;
@@ -1338,25 +1362,25 @@
       ? `已由 ${escapeHtml(consent.approvedBy)} 于 ${escapeHtml(formatDate(consent.approvedAt))} 同意 ${consent.sourceCount} 篇。`
       : (consent.reasonCodes ?? []).length
         ? `原因：${(consent.reasonCodes ?? []).map((reason) => escapeHtml(reason)).join("、")}`
-        : "未给出当前 provider/model 与来源 revision 的出站同意。";
+        : "尚未同意当前来源版本。";
     const run = status.latestRun;
     const runStatusLabels = { running: "运行中", succeeded: "成功", failed: "失败", cancelled: "已取消", "dry-run": "干跑完成" };
     const runStatus = run?.status ? (runStatusLabels[run.status] ?? run.status) : "";
     const runMarkup = run
       ? `<div class="result-meta"><span>最近运行</span><span class="chip">${escapeHtml(runStatus)}</span><span>${escapeHtml(formatDate(run.startedAt))}</span><span>候选 ${Number(run.candidatesCreated ?? 0)} · 隔离 ${Number(run.candidatesQuarantined ?? 0)} · 建议撤回 ${Number(run.withdrawalsProposed ?? 0)}</span>${run.errorCode ? `<span class="chip danger">${escapeHtml(run.errorCode)}</span>` : ""}<span class="mono">${escapeHtml(run.id)}</span></div>`
-      : `<p class="hint">还没有真实编译运行记录。</p>`;
+      : `<div class="empty-inline">暂无运行记录</div>`;
     const dryMarkup = state.compilerDryRun
-      ? `<div class="notice">干跑计划（未调用模型）：listed ${Number(state.compilerDryRun.counts?.listed ?? 0)} · toExtract ${Number(state.compilerDryRun.counts?.toExtract ?? 0)} · changed ${Number(state.compilerDryRun.counts?.changed ?? 0)}</div>`
+      ? `<div class="notice">试运行（未调用模型）· 列出 ${Number(state.compilerDryRun.counts?.listed ?? 0)} · 提取 ${Number(state.compilerDryRun.counts?.toExtract ?? 0)} · 变化 ${Number(state.compilerDryRun.counts?.changed ?? 0)}</div>`
       : "";
     return `<section class="section-block panel-box"><div class="section-title-row"><h2>真实模型编译</h2><span class="chip accent">AtomicStrata ${escapeHtml(status.upstreamVersion)}</span></div>
-      <p>${escapeHtml(status.message)}</p>
       <div class="result-meta"><span>provider <code>${escapeHtml(status.provider)}</code></span><span>model <code>${escapeHtml(status.model)}</code></span><span>engine <code>${escapeHtml(status.engine)}</code></span></div>
-      <p class="hint">出站资格：共 ${Number(status.counts?.total ?? 0)} 篇，可发送 ${Number(status.counts?.eligible ?? 0)} 篇，排除 ${Number(status.counts?.excluded ?? 0)} 篇。只发送下面明确勾选的来源 revision；敏感内容或疑似提示注入的来源不会发送，也不显示其正文。</p>
+      <div class="result-meta"><span class="chip">全部 ${Number(status.counts?.total ?? 0)}</span><span class="chip teal">可发送 ${Number(status.counts?.eligible ?? 0)}</span><span class="chip warn">排除 ${Number(status.counts?.excluded ?? 0)}</span></div>
+      <div class="notice warn">仅发送已勾选的来源 revision；敏感或疑似提示注入来源不会发送。</div>
       ${sourceMarkup}
       <div class="result-meta"><span>同意状态</span><span class="chip ${active ? "teal" : "warn"}">${escapeHtml(consentLabel)}</span><span>${consentDetails}</span></div>
       ${consent.staleSources?.length ? `<div class="notice warn">${consent.staleSources.map((entry) => `<div><code>${escapeHtml(entry.docId)}</code> ${(entry.reasonCodes ?? []).map((reason) => `<span class="chip danger">${escapeHtml(reason)}</span>`).join("")}${entry.currentRevision ? ` <span>当前 r${Number(entry.currentRevision)}</span>` : ""}</div>`).join("")}</div>` : ""}
-      <div class="article-actions"><button type="button" class="button small" id="compiler-consent-btn">确认并发送所选 revision</button><button type="button" class="button secondary small" id="compiler-revoke-btn" ${active ? "" : "disabled"}>撤销出站同意</button><button type="button" class="button secondary small" id="compiler-dry-run-btn" ${active ? "" : "disabled"}>干跑检查（不调用模型）</button><button type="button" class="button secondary small" id="compiler-cancel-btn" ${status.running ? "" : "disabled"}>取消当前编译</button></div>
-      ${status.running ? `<p class="notice warn">真实编译正在运行。取消会停止子进程并丢弃临时候选；不会改动已发布知识。</p>` : ""}
+      <div class="article-actions"><button type="button" class="button small" id="compiler-consent-btn">同意发送所选来源</button><button type="button" class="button secondary small" id="compiler-revoke-btn" ${active ? "" : "disabled"}>撤销出站同意</button><button type="button" class="button secondary small" id="compiler-dry-run-btn" title="不调用模型" ${active ? "" : "disabled"}>试运行</button><button type="button" class="button secondary small" id="compiler-cancel-btn" ${status.running ? "" : "disabled"}>取消编译</button></div>
+      ${status.running ? `<p class="notice warn">编译运行中。取消会丢弃临时候选，不会改动已发布知识。</p>` : ""}
       ${dryMarkup}${runMarkup}</section>`;
   }
 
@@ -1367,9 +1391,9 @@
     state.oldRevision = null;
     updateNav();
     const main = $("#main");
-    main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">人机边界</div><h1>维护中心</h1><p>来源同步、编译候选、人工审核与撤回都在这里完成。候选不是已发布知识，审核前不会出现在 AI 页面或 MCP。</p></div></header><div class="loading-state">正在载入维护队列…</div>`;
+    main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">审核与同步</div><h1>维护中心</h1></div></header><div class="loading-state">正在载入…</div>`;
     if (!hasCapability("review:write")) {
-      main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">权限边界</div><h1>维护中心</h1></div></header><div class="notice warn">当前身份缺少 <code>review:write</code>。这里不显示任何可用的审核、编译或撤回按钮；所有者可在设置中显式授予权限。</div>`;
+      main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">权限边界</div><h1>维护中心</h1></div></header><div class="notice warn">当前身份缺少 <code>review:write</code> 权限，请联系所有者授权。</div>`;
       return;
     }
     try {
@@ -1380,22 +1404,33 @@
       ]);
       const legacyMock = compilerStatus.mode === "demo-mock";
       const canCompile = legacyMock || compilerStatus.readyForCompile === true;
-      const retryLabel = compilerStatus.latestRun && ["failed", "cancelled"].includes(compilerStatus.latestRun.status) ? "重试真实编译" : "编译并生成候选（真实模型）";
-      const compileLabel = legacyMock ? "编译并生成候选（demo mock）" : compilerStatus.available ? retryLabel : "服务器编译不可用（调用方模型可用）";
+      const retryLabel = compilerStatus.latestRun && ["failed", "cancelled"].includes(compilerStatus.latestRun.status) ? "重试编译" : "编译";
+      const compileLabel = legacyMock ? "编译（mock）" : compilerStatus.available ? retryLabel : "编译不可用";
+      const emptyCompileLabel = legacyMock ? "编译（mock）" : canCompile ? "编译" : "编译不可用";
+      const statusOptions = [["pending", "待审"], ["approved", "已通过"], ["rejected", "已拒绝"], ["superseded", "已替代"]];
       main.innerHTML = `
-        <header class="page-heading"><div><div class="eyebrow">人机边界</div><h1>维护中心</h1><p>来源同步、编译候选、人工审核与撤回都在这里完成。候选不是已发布知识，审核前不会出现在 AI 页面或 MCP。</p></div></header>
+        <header class="page-heading"><div><div class="eyebrow">审核与同步</div><h1>维护中心</h1></div></header>
         <section class="section-block">
-          <div class="section-title-row"><h2>来源快照</h2><div class="article-actions"><button type="button" class="button secondary small" id="sync-fns-btn">重新同步 FNS</button><button type="button" class="button small" id="compile-btn" ${canCompile ? "" : "disabled"}>${escapeHtml(compileLabel)}</button></div></div>
+          <div class="section-title-row"><h2>来源快照</h2><div class="article-actions"><button type="button" class="button secondary small" id="sync-fns-btn">同步 FNS</button><button type="button" class="button small" id="compile-btn" ${canCompile ? "" : "disabled"}>${escapeHtml(compileLabel)}</button></div></div>
           <div id="maintenance-status">${status.error ? `<div class="notice warn">${escapeHtml(status.error)}</div>` : fnsStatusMarkup(status)}</div>
         </section>
         ${compilerPanelMarkup(compilerStatus)}
         <section class="section-block">
-          <div class="section-title-row"><h2>审核队列</h2><label class="hint">状态 <select id="candidate-status">${["pending", "approved", "rejected", "superseded"].map((name) => `<option value="${name}" ${state.candidateStatus === name ? "selected" : ""}>${name}</option>`).join("")}</select></label></div>
-          <div id="candidate-list">${candidates.length ? `<div class="queue-list">${candidates.map(candidateMarkup).join("")}</div>` : `<div class="empty-state"><h2>这个状态没有候选</h2><p>${state.candidateStatus === "pending" ? "同步来源并点击“编译并生成候选”。" : "切换上面的状态查看其他历史候选。"}</p></div>`}</div>
+          <div class="section-title-row"><h2>审核队列</h2><label class="inline-select"><span>状态</span><select id="candidate-status" aria-label="候选状态">${statusOptions.map(([name, label]) => `<option value="${name}" ${state.candidateStatus === name ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
+          <div id="candidate-list">${candidates.length ? `<div class="queue-list">${candidates.map(candidateMarkup).join("")}</div>` : `<div class="empty-state"><h2>暂无候选</h2>${state.candidateStatus === "pending" ? `<button type="button" class="button secondary small" id="queue-empty-action" ${canCompile ? "" : "disabled"}>${emptyCompileLabel}</button>` : `<button type="button" class="button secondary small" id="queue-empty-action">查看待审</button>`}</div>`}</div>
         </section>`;
       $("#candidate-status").addEventListener("change", (event) => {
         state.candidateStatus = event.target.value;
         void renderMaintenance();
+      });
+      $("#queue-empty-action")?.addEventListener("click", () => {
+        if (state.candidateStatus === "pending") {
+          const compileButton = $("#compile-btn");
+          if (compileButton && !compileButton.disabled) compileButton.click();
+        } else {
+          state.candidateStatus = "pending";
+          void renderMaintenance();
+        }
       });
       $("#sync-fns-btn").addEventListener("click", async () => {
         try {
@@ -1435,13 +1470,13 @@
           revision: Number(input.dataset.compilerRevision)
         }));
         if (sources.length === 0) {
-          toast("请先明确勾选要发送到真实模型的来源 revision。", "error");
+          toast("请至少选择一个来源 revision。", "error");
           return;
         }
         try {
           await api("/api/compiler/consent", { method: "POST", body: { sources } });
           state.compilerDryRun = null;
-          toast("已记录本次 revision 的出站同意；仅这些来源会发给配置的模型端点。", "success");
+          toast("已同意发送所选来源。", "success");
           await renderMaintenance();
         } catch (error) {
           toast(error.message, "error");
@@ -1452,7 +1487,7 @@
         try {
           await api("/api/compiler/consent/revoke", { method: "POST", body: { reason: "reviewer 在维护中心撤销出站同意" } });
           state.compilerDryRun = null;
-          toast("已撤销出站同意；后续真实编译不会发送来源。", "success");
+          toast("已撤销出站同意。", "success");
           await renderMaintenance();
         } catch (error) {
           toast(error.message, "error");
@@ -1461,7 +1496,7 @@
       $("#compiler-dry-run-btn")?.addEventListener("click", async () => {
         try {
           state.compilerDryRun = await api("/api/compiler/dry-run", { method: "POST", body: {} });
-          toast("干跑完成：未调用模型，只读取上游计划计数。", "success");
+          toast("试运行完成（未调用模型）。", "success");
           await renderMaintenance();
         } catch (error) {
           toast(error.message, "error");
@@ -1471,7 +1506,7 @@
       $("#compiler-cancel-btn")?.addEventListener("click", async () => {
         try {
           await api("/api/compiler/cancel", { method: "POST", body: {} });
-          toast("已请求取消当前编译；临时结果不会发布。", "success");
+          toast("已请求取消编译。", "success");
         } catch (error) {
           toast(error.message, "error");
         }
@@ -1490,7 +1525,7 @@
             method: "POST",
             body: { reason }
           });
-          toast(action === "approve" ? "候选已通过审核；当前只读结果已按新版本更新。" : "候选已拒绝。", "success");
+          toast(action === "approve" ? "候选已通过审核。" : "候选已拒绝。", "success");
           await renderMaintenance();
         } catch (error) {
           toast(error.message, "error");
@@ -1510,14 +1545,14 @@
   function passwordSectionHtml() {
     return `
       <section class="section-block panel-box" id="password-section">
-        <h2>修改登录密码</h2>
-        <p class="hint">需要当前密码；已启用 MFA 时还必须输入当前 6 位验证码或一个未使用的恢复码。成功后所有浏览器会话立即撤销，请用新密码重新登录。独立 API/MCP token 不受影响，除非另行撤销。</p>
+        <h2>修改密码</h2>
+        <details class="help-details"><summary>密码要求与会话</summary><p>12–128 位，至少包含三类字符。修改后所有浏览器会话将退出；API/MCP token 不受影响。</p></details>
         <form id="password-change-form" class="inline-form spaced-form">
           <label class="field"><span>当前密码</span><input id="password-current" type="password" autocomplete="current-password" required /></label>
-          <label class="field"><span>新密码（12-128 位，至少三类字符）</span><input id="password-new" type="password" autocomplete="new-password" required /></label>
+          <label class="field"><span>新密码</span><input id="password-new" type="password" autocomplete="new-password" required /></label>
           <label class="field"><span>确认新密码</span><input id="password-confirm" type="password" autocomplete="new-password" required /></label>
-          <label class="field"><span>当前验证码或恢复码（已启用 MFA 时必填）</span><input id="password-factor" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="6 位验证码 或 XXXX-XXXX-XXXX-XXXX" /></label>
-          <button type="submit" class="button small">修改密码并重新登录</button>
+          <label class="field" id="password-factor-field"><span>验证码或恢复码</span><input id="password-factor" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="6 位验证码 / 恢复码" /></label>
+          <button type="submit" class="button small">修改并重新登录</button>
         </form>
         <div id="password-message" class="notice danger" hidden></div>
       </section>`;
@@ -1579,9 +1614,9 @@
   function mfaSectionHtml() {
     return `
       <section class="section-block panel-box" id="mfa-section">
-        <h2>双因素认证（可选 TOTP）</h2>
-        <p class="hint">为本地浏览器登录增加 TOTP。密码通过后只会得到 5 分钟的一次性挑战，必须再提交当前验证码或恢复码才会创建会话；API token 不经过浏览器登录，不会被停用。TOTP 密钥与恢复码只在生成时显示一次，服务端仅保存加密 seed 与恢复码哈希。</p>
-        <div id="mfa-status" class="hint">正在读取 MFA 状态…</div>
+        <h2>双因素认证</h2>
+        <details class="help-details"><summary>MFA 与恢复码</summary><p>密钥与恢复码仅显示一次；每个恢复码仅可使用一次。全部丢失需运维执行 <code>auth-mfa-reset</code>。</p><p>启用或停用会退出其他浏览器会话；API/MCP token 不受影响。</p></details>
+        <div id="mfa-status" class="chip-row mfa-status" role="status">正在读取…</div>
         <div id="mfa-message" class="notice danger" hidden></div>
         <div id="mfa-begin-wrap" hidden>
           <form id="mfa-begin-form" class="inline-form spaced-form">
@@ -1591,21 +1626,27 @@
         </div>
         <div id="mfa-confirm-wrap" hidden>
           <form id="mfa-confirm-form" class="inline-form spaced-form">
-            <label class="field"><span>确认 6 位验证码</span><input id="mfa-confirm-code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" required /></label>
-            <button type="submit" class="button small">确认并启用 MFA</button>
+            <label class="field"><span>验证码</span><input id="mfa-confirm-code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" placeholder="6 位验证码" required /></label>
+            <button type="submit" class="button small">启用 MFA</button>
           </form>
         </div>
         <div id="mfa-enabled-wrap" hidden>
-          <form id="mfa-regenerate-form" class="inline-form spaced-form">
-            <label class="field"><span>当前密码</span><input id="mfa-regenerate-password" type="password" autocomplete="current-password" required /></label>
-            <label class="field"><span>当前 6 位验证码</span><input id="mfa-regenerate-code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" required /></label>
-            <button type="submit" class="button small">重新生成恢复码</button>
-          </form>
-          <form id="mfa-disable-form" class="inline-form spaced-form">
-            <label class="field"><span>当前密码</span><input id="mfa-disable-password" type="password" autocomplete="current-password" required /></label>
-            <label class="field"><span>验证码或恢复码</span><input id="mfa-disable-factor" type="text" autocomplete="one-time-code" spellcheck="false" required /></label>
-            <button type="submit" class="button secondary small">停用 MFA</button>
-          </form>
+          <div class="subform-block">
+            <h3>重新生成恢复码</h3>
+            <form id="mfa-regenerate-form" class="inline-form">
+              <label class="field"><span>当前密码</span><input id="mfa-regenerate-password" type="password" autocomplete="current-password" required /></label>
+              <label class="field"><span>验证码</span><input id="mfa-regenerate-code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" placeholder="6 位验证码" required /></label>
+              <button type="submit" class="button small">重新生成</button>
+            </form>
+          </div>
+          <div class="subform-block">
+            <h3>停用 MFA</h3>
+            <form id="mfa-disable-form" class="inline-form">
+              <label class="field"><span>当前密码</span><input id="mfa-disable-password" type="password" autocomplete="current-password" required /></label>
+              <label class="field"><span>验证码或恢复码</span><input id="mfa-disable-factor" type="text" autocomplete="one-time-code" spellcheck="false" required /></label>
+              <button type="submit" class="button secondary small">停用 MFA</button>
+            </form>
+          </div>
         </div>
       </section>`;
   }
@@ -1613,7 +1654,7 @@
   function showRecoveryCodesModal(codes) {
     openModal(
       "MFA 恢复码（仅显示一次）",
-      `<div class="token-once">请立刻保存这些独立恢复码。每个恢复码只能使用一次；丢失验证器且没有恢复码时，只能由有服务器文件访问权的运维执行 <code>auth-mfa-reset</code>（仍需账户密码）。<pre class="code-snippet" id="mfa-recovery-codes">${escapeHtml(codes.join("\n"))}</pre></div>
+      `<div class="token-once"><strong>仅显示一次，请立即保存。</strong><br />每个恢复码仅可使用一次；全部丢失需运维执行 <code>auth-mfa-reset</code>。<pre class="code-snippet" id="mfa-recovery-codes">${escapeHtml(codes.join("\n"))}</pre></div>
        <div class="modal-actions"><button type="button" class="button" id="mfa-recovery-copy">复制</button><button type="button" class="button secondary" data-close-modal>我已保存</button></div>`
     );
     $("#mfa-recovery-copy")?.addEventListener("click", async () => {
@@ -1655,7 +1696,7 @@
           $("#mfa-begin-password", section).value = "";
           openModal(
             "TOTP 密钥（仅显示一次）",
-            `<div class="token-once">在验证器应用中添加以下密钥，或使用 otpauth URI。密钥只显示一次，不会保存到浏览器。生成后还必须输入当前 6 位验证码确认，MFA 才会启用。<span class="token-value" id="mfa-secret-value">${escapeHtml(result.secret)}</span><pre class="code-snippet">${escapeHtml(result.otpauthUri)}</pre></div>
+            `<div class="token-once"><strong>仅显示一次。</strong> 添加到验证器后，输入当前 6 位验证码确认。<span class="token-value" id="mfa-secret-value">${escapeHtml(result.secret)}</span><pre class="code-snippet">${escapeHtml(result.otpauthUri)}</pre></div>
              <div class="modal-actions"><button type="button" class="button" id="mfa-secret-copy">复制密钥</button><button type="button" class="button secondary" data-close-modal>我已添加</button></div>`
           );
           $("#mfa-secret-copy")?.addEventListener("click", async () => {
@@ -1681,7 +1722,7 @@
           });
           $("#mfa-confirm-code", section).value = "";
           showRecoveryCodesModal(result.recoveryCodes);
-          toast("MFA 已启用；已有其它会话已撤销。", "success");
+          toast("MFA 已启用。", "success");
           await renderMfaSettings(main);
         } catch (error) {
           showError(error);
@@ -1720,7 +1761,7 @@
           });
           $("#mfa-disable-password", section).value = "";
           $("#mfa-disable-factor", section).value = "";
-          toast("MFA 已停用；其它会话已撤销，下一次登录仅需密码。", "success");
+          toast("MFA 已停用。", "success");
           await renderMfaSettings(main);
         } catch (error) {
           showError(error);
@@ -1729,16 +1770,18 @@
     }
     try {
       const status = await api("/api/auth/mfa/status");
-      statusBox.textContent = status.enabled
-        ? `已启用 · 剩余恢复码 ${status.recoveryCodesRemaining} 个`
+      statusBox.innerHTML = status.enabled
+        ? `<span class="chip teal">已启用</span><span class="chip">恢复码 ${status.recoveryCodesRemaining}</span>`
         : status.pending
-          ? "已生成待确认密钥；请输入验证器当前 6 位验证码完成启用。"
+          ? `<span class="chip warn">待确认</span>`
           : status.configured
-            ? "未启用（opt-in）"
-            : "服务端尚未配置 MFA 密钥；当前密码登录仍可用，但无法注册 TOTP。";
+            ? `<span class="chip">未启用</span>`
+            : `<span class="chip warn">服务端未配置 MFA 密钥</span>`;
       beginWrap.hidden = status.enabled || !status.configured;
       confirmWrap.hidden = !status.pending || status.enabled;
       enabledWrap.hidden = !status.enabled;
+      const factorField = $("#password-factor-field", main);
+      if (factorField) factorField.hidden = !status.enabled;
     } catch (error) {
       statusBox.textContent = "无法读取 MFA 状态。";
       showError(error);
@@ -1752,11 +1795,11 @@
     state.oldRevision = null;
     updateNav();
     const main = $("#main");
-    main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">owner</div><h1>账户与令牌</h1><p>本地 owner 管理人类账户与独立 API token。token 只在创建时返回一次，存储只保留不可逆哈希；公开注册不存在。</p></div></header><div class="loading-state">正在读取账户与 token…</div>`;
+    main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">owner</div><h1>账户与令牌</h1></div></header><div class="loading-state">正在载入…</div>`;
     const ownerSession = hasCapability("owner:manage") && state.session?.kind === "session";
     if (!ownerSession) {
       const canManageMfa = state.session?.kind === "session";
-      main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">${canManageMfa ? "个人安全" : "权限边界"}</div><h1>${canManageMfa ? "安全设置" : "账户与令牌"}</h1></div></header>${canManageMfa ? "" : `<div class="notice warn">只有本地登录的 owner 会话可以管理账户和 API token。只读 MCP token 不能进入这个页面或调用这些接口。</div>`}${canManageMfa ? `${passwordSectionHtml()}${mfaSectionHtml()}` : ""}`;
+      main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">${canManageMfa ? "个人安全" : "权限边界"}</div><h1>${canManageMfa ? "安全设置" : "账户与令牌"}</h1></div></header>${canManageMfa ? "" : `<div class="notice warn">仅本地登录的 owner 可管理账户与 API token。</div>`}${canManageMfa ? `${passwordSectionHtml()}${mfaSectionHtml()}` : ""}`;
       if (canManageMfa) {
         bindPasswordChange(main);
         await renderMfaSettings(main);
@@ -1766,7 +1809,8 @@
     try {
       const [users, tokens, mcpInfo] = await Promise.all([api("/api/auth/users"), api("/api/auth/tokens"), api("/api/mcp/info")]);
       const memberCapabilities = ["knowledge:read", "docs:read", "docs:write", "files:read", "review:write"];
-      const capabilityOptions = mcpInfo.capabilities.map((entry) => `<label class="capability-option"><input type="checkbox" name="token-cap" value="${escapeHtml(entry.capability)}" ${entry.capability === "knowledge:read" ? "checked" : ""} /><span class="capability-copy"><strong>${escapeHtml(entry.label)}</strong> <code>${escapeHtml(entry.capability)}</code><small>${escapeHtml(entry.summary)}</small><small>工具：${escapeHtml((entry.tools ?? []).map((tool) => tool.name ?? tool).join(", ") || "—")}</small></span></label>`).join("");
+      const capabilityOptions = mcpInfo.capabilities.map((entry) => `<label class="capability-option"><input type="checkbox" name="token-cap" value="${escapeHtml(entry.capability)}" ${entry.capability === "knowledge:read" ? "checked" : ""} /><span class="capability-copy"><strong>${escapeHtml(entry.label)}</strong><code>${escapeHtml(entry.capability)}</code></span></label>`).join("");
+      const capabilityHelp = mcpInfo.capabilities.map((entry) => `<div><dt><strong>${escapeHtml(entry.label)}</strong> <code>${escapeHtml(entry.capability)}</code></dt><dd>${escapeHtml(entry.summary)}<span class="permission-tools">工具：${escapeHtml((entry.tools ?? []).map((tool) => tool.name ?? tool).join(", ") || "—")}</span></dd></div>`).join("");
       const workflowSteps = (mcpInfo.writerExample?.workflow ?? []).map((step) => `<li>${escapeHtml(step)}</li>`).join("");
       const mcpClientExample = [
         "# Generic Streamable HTTP MCP client example; adapt field names to your client.",
@@ -1782,37 +1826,36 @@
         "# Keep CALLERWIKI_MCP_TOKEN in the client environment or secret store."
       ].join("\n");
       main.innerHTML = `
-        <header class="page-heading"><div><div class="eyebrow">owner</div><h1>账户与令牌</h1><p>本地 owner 管理人类账户与独立 API token。token 只在创建时返回一次，存储只保留不可逆哈希；公开注册不存在。</p></div></header>
+        <header class="page-heading"><div><div class="eyebrow">owner</div><h1>账户与令牌</h1></div></header>
         <section class="section-block panel-box"><h2>账户</h2>
           <div class="table-list">${users.map((user) => `<div class="table-row"><div><strong>${escapeHtml(user.displayName)}</strong><small>${escapeHtml(user.username)} · ${escapeHtml(user.role)} · ${escapeHtml(user.scopes.join(", "))}</small></div><div>${user.role === "owner" ? `<span class="chip accent">owner</span>` : `<button type="button" class="button secondary small" data-disable-user="${escapeHtml(user.id)}" data-disabled="${user.disabled ? "true" : "false"}">${user.disabled ? "启用" : "停用"}</button>`}</div></div>`).join("")}</div>
           <form id="create-user-form" class="inline-form spaced-form">
             <label class="field"><span>用户名</span><input id="new-user-name" type="text" autocomplete="off" required /></label>
             <label class="field"><span>显示名</span><input id="new-user-display" type="text" /></label>
-            <label class="field"><span>初始密码（至少 12 位）</span><input id="new-user-password" type="password" autocomplete="new-password" required /></label>
+            <label class="field"><span>初始密码</span><input id="new-user-password" type="password" autocomplete="new-password" placeholder="至少 12 位" required /></label>
             <div class="field"><span class="field-label">数据范围</span><div class="check-row">${scopeCheckboxes("new-user-scope")}</div></div>
             <div class="field"><span class="field-label">能力</span><div class="check-row">${memberCapabilities.filter((cap) => cap !== "review:write").map((cap) => `<label><input type="checkbox" name="new-user-cap" value="${cap}" checked />${cap}</label>`).join("")}</div></div>
-            <button type="submit" class="button small">创建本地账户</button>
+            <button type="submit" class="button small">创建账户</button>
           </form>
           <div id="user-message" class="notice danger" hidden></div>
         </section>
         ${passwordSectionHtml()}
         ${mfaSectionHtml()}
         <section class="section-block panel-box"><h2>API token</h2>
-          <p class="hint">独立 token 有显式 capabilities 与数据 scopes。默认只读 <code>knowledge:read</code>；需要作者、提案或独立审核时分别签发最小 token，不要把多种能力默认合并。每个 token 的撤销立即生效，撤销后下一次 MCP 请求即 401。</p>
-          <div class="table-list">${tokens.length ? tokens.map((token) => `<div class="table-row"><div><strong>${escapeHtml(token.label)}</strong><small>${escapeHtml(token.capabilities.join(", "))} · ${escapeHtml(token.dataScopes.join(", ") || "无数据范围")} · ${token.revokedAt ? "已撤销" : "有效"}</small></div>${token.revokedAt ? `<span class="chip danger">revoked ${escapeHtml(formatDate(token.revokedAt))}</span>` : `<button type="button" class="button secondary small" data-revoke-token="${escapeHtml(token.id)}">撤销</button>`}</div>`).join("") : `<div class="hint">还没有独立 API token。</div>`}</div>
+          <div class="table-list">${tokens.length ? tokens.map((token) => `<div class="table-row"><div><strong>${escapeHtml(token.label)}</strong><small>${escapeHtml(token.capabilities.join(", "))} · ${escapeHtml(token.dataScopes.join(", ") || "无数据范围")} · ${token.revokedAt ? "已撤销" : "有效"}</small></div>${token.revokedAt ? `<span class="chip danger">revoked ${escapeHtml(formatDate(token.revokedAt))}</span>` : `<button type="button" class="button secondary small" data-revoke-token="${escapeHtml(token.id)}">撤销</button>`}</div>`).join("") : `<div class="empty-inline">暂无 API token</div>`}</div>
           <form id="issue-token-form" class="inline-form spaced-form">
-            <label class="field"><span>标签</span><input id="token-label" type="text" placeholder="如：MCP 只读客户端" required /></label>
+            <label class="field"><span>标签</span><input id="token-label" type="text" placeholder="MCP 只读客户端" required /></label>
             <div class="field"><span class="field-label">数据范围</span><div class="check-row">${scopeCheckboxes("token-scope", accessScopeChoices().slice(0, 1))}</div></div>
-            <div class="field"><span class="field-label">能力（完整权限与工具说明）</span><div class="capability-options">${capabilityOptions}</div></div>
+            <div class="field"><span class="field-label">能力</span><div class="capability-options">${capabilityOptions}</div><details class="help-details"><summary>能力与工具说明</summary><dl class="permission-help">${capabilityHelp}</dl></details></div>
             <button type="submit" class="button small">创建 token</button>
           </form>
           <div id="token-message" class="notice danger" hidden></div>
         </section>
-        <section class="section-block panel-box" id="caller-mcp-workflow"><h2>调用方模型维护（无需服务器模型）</h2>
-          <p class="hint">远端 MCP 端点：<code>${escapeHtml(location.origin)}/mcp</code>（私有网络/TLS 反代后），HTTP 请求头 <code>Authorization: Bearer &lt;你保存的 callerwiki_pat_ token&gt;</code>。客户端模型自己读取源、写作/提案与审核所需的内容；服务器不调用额外 LLM，不读取你的模型凭据。服务器侧真实编译器仍可选且未配置不影响此流程。</p>
-          <ol class="caller-workflow-steps">${workflowSteps}</ol>
-          <p class="hint">不要使用 cookie、URL <code>?token=</code>、demo 身份头；不要把 token 粘贴到对话、日志或提交到仓库。本页只在签发时显示一次 token，之后只显示哈希存储记录。</p>
-          <details><summary>通用 MCP 客户端示例（token 留在外部环境）</summary><pre class="code-snippet">${escapeHtml(mcpClientExample)}</pre></details>
+        <section class="section-block panel-box" id="caller-mcp-workflow"><h2>调用方 MCP</h2>
+          <div class="endpoint-line"><span>端点</span><code>${escapeHtml(location.origin)}/mcp</code></div>
+          <div class="notice warn">不要把 token 粘贴到对话、日志或仓库。</div>
+          <details class="help-details"><summary>接入步骤</summary><ol class="caller-workflow-steps">${workflowSteps}</ol></details>
+          <details><summary>通用 MCP 客户端示例</summary><pre class="code-snippet">${escapeHtml(mcpClientExample)}</pre></details>
         </section>`;
       $("#create-user-form").addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -1829,7 +1872,7 @@
               capabilities: $$('input[name="new-user-cap"]:checked', main).map((input) => input.value)
             }
           });
-          toast("本地账户已创建。请通过自己的登录入口使用，不会公开注册。", "success");
+          toast("账户已创建。", "success");
           await renderSettings();
         } catch (error) {
           box.hidden = false;
@@ -1852,7 +1895,7 @@
           await renderSettings();
           openModal(
             "token 已创建（仅显示一次）",
-            `<div class="token-once">请立刻保存到你的客户端运行环境或 secret 文件管理工具。服务器不保存原始 token，离开后无法再次查看。<span class="token-value" id="token-once-value">${escapeHtml(result.token)}</span></div>
+            `<div class="token-once"><strong>仅显示一次，请立即保存。</strong><span class="token-value" id="token-once-value">${escapeHtml(result.token)}</span></div>
              <div class="modal-actions"><button type="button" class="button" id="token-once-copy">复制</button><button type="button" class="button secondary" data-close-modal>我已保存</button></div>`
           );
           $("#token-once-copy").addEventListener("click", async () => {
@@ -1869,7 +1912,7 @@
         }
       });
       $$("[data-revoke-token]", main).forEach((button) => button.addEventListener("click", async () => {
-        if (!(await askConfirm("撤销 API token？", "撤销后该 token 立即失效；已发出的旧请求结果不会再作为当前授权依据。", "撤销 token", true))) return;
+        if (!(await askConfirm("撤销 API token？", "撤销后该 token 立即失效。", "撤销 token", true))) return;
         try {
           await api("/api/auth/tokens/revoke", { method: "POST", body: { id: button.dataset.revokeToken } });
           toast("token 已撤销。", "success");
@@ -1884,7 +1927,7 @@
             method: "POST",
             body: { disabled: button.dataset.disabled !== "true" }
           });
-          toast("账户状态已更新；已有会话将在下次请求时重新验证。", "success");
+          toast("账户状态已更新。", "success");
           await renderSettings();
         } catch (error) {
           toast(error.message, "error");
@@ -1906,7 +1949,7 @@
     try {
       const preview = await api(`/api/file?docId=${encodeURIComponent(docId)}&sha=${encodeURIComponent(sha)}`);
       const body = preview.kind === "text"
-        ? `<div class="attachment-preview"><p class="result-meta"><span class="chip">${escapeHtml(preview.mime)}</span><span>${preview.size} 字节</span><span class="mono">${escapeHtml(preview.sha256.slice(0, 16))}…</span></p>${preview.notice ? `<div class="notice warn">${escapeHtml(preview.notice)}</div>` : ""}<pre>${escapeHtml(preview.text)}</pre>${preview.truncated ? `<p class="hint">仅显示前 ${64 * 1024} 字符。</p>` : ""}</div>`
+        ? `<div class="attachment-preview"><p class="result-meta"><span class="chip">${escapeHtml(preview.mime)}</span><span>${preview.size} 字节</span><span class="mono">${escapeHtml(preview.sha256.slice(0, 16))}…</span></p>${preview.notice ? `<div class="notice warn">${escapeHtml(preview.notice)}</div>` : ""}<pre>${escapeHtml(preview.text)}</pre>${preview.truncated ? `<p class="empty-inline">已截断：仅显示前 ${64 * 1024} 字符。</p>` : ""}</div>`
         : `<div class="attachment-preview"><p class="result-meta"><span class="chip">${escapeHtml(preview.mime)}</span><span>${preview.size} 字节</span></p><img src="${escapeHtml(preview.dataUrl)}" alt="${escapeHtml(name)}" /></div>`;
       openModal(`附件预览 · ${name}`, body, { wide: true });
     } catch (error) {

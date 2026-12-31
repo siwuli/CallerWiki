@@ -17,6 +17,7 @@ dist/
 .DS_Store
 Thumbs.db
 coverage/
+evidence/
 tests/.tmp/
 deploy/secrets/
 deploy/fns/config/
