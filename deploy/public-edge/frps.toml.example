@@ -1,0 +1,25 @@
+# Public VPS FRP server example. Replace placeholders and inject FRP_AUTH_TOKEN
+# from a secret manager/environment; never commit the real token.
+# Firewall: allow 80/443 from the public Internet; allow 7000 only from the
+# private host's fixed egress IP. 18787/19001 are bound to 127.0.0.1 by
+# proxyBindAddr and must never be exposed by the host firewall.
+
+bindAddr = "0.0.0.0"
+bindPort = 7000
+proxyBindAddr = "127.0.0.1"
+
+auth.method = "token"
+auth.token = "{{ .Envs.FRP_AUTH_TOKEN }}"
+
+# Encrypt the private-host -> public-VPS FRP control/data connection.
+transport.tls.force = true
+
+# Dashboard only on loopback; do not expose it publicly.
+webServer.addr = "127.0.0.1"
+webServer.port = 7500
+
+# Only the two loopback-bound origin ports used by Caddy are permitted.
+allowPorts = [
+  { start = 18787, end = 18787 },
+  { start = 19001, end = 19001 },
+]

@@ -1,0 +1,18 @@
+# Optional opt-in TOTP overlay. Without this overlay CallerWiki still starts and
+# non-MFA login/API tokens work; MFA enrollment endpoints return 503
+# MFA_NOT_CONFIGURED. Create deploy/secrets/mfa_key as 32 random bytes encoded
+# as base64/hex, owned by 10001:10001 and mode 0600 (0400 inside the container).
+services:
+  callerwiki:
+    environment:
+      CALLERWIKI_MFA_KEY_FILE: /run/secrets/mfa_key
+    secrets:
+      - source: mfa_key
+        target: mfa_key
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
+
+secrets:
+  mfa_key:
+    file: ${CALLERWIKI_SECRETS_DIR:-./secrets}/mfa_key

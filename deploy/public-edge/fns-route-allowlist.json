@@ -1,0 +1,127 @@
+{
+  "protocol": "fast-note-sync-service 3.7.2",
+  "websocket": {
+    "method": "GET",
+    "path": "/api/user/sync",
+    "note": "Obsidian/Android FNS plugin WSS endpoint; upstream authenticates in the first WebSocket message with Authorization|<login token>."
+  },
+  "groups": [
+    {
+      "matcher": "@fns_health",
+      "method": "GET",
+      "paths": ["/api/health", "/api/version"]
+    },
+    {
+      "matcher": "@fns_user_get",
+      "method": "GET",
+      "paths": ["/api/user/info", "/api/user/sync", "/api/vault"]
+    },
+    {
+      "matcher": "@fns_user_post",
+      "method": "POST",
+      "paths": ["/api/user/login", "/api/user/change_password"]
+    },
+    {
+      "matcher": "@fns_notes_get",
+      "method": "GET",
+      "paths": ["/api/note", "/api/notes"]
+    },
+    {
+      "matcher": "@fns_notes_post",
+      "method": "POST",
+      "paths": ["/api/note", "/api/note/rename"]
+    },
+    {
+      "matcher": "@fns_notes_delete",
+      "method": "DELETE",
+      "paths": ["/api/note"]
+    },
+    {
+      "matcher": "@fns_notes_restore",
+      "method": "PUT",
+      "paths": ["/api/note/restore"]
+    },
+    {
+      "matcher": "@fns_files_get",
+      "method": "GET",
+      "paths": ["/api/file", "/api/file/info", "/api/files"]
+    },
+    {
+      "matcher": "@fns_files_post",
+      "method": "POST",
+      "paths": ["/api/file", "/api/file/rename"]
+    },
+    {
+      "matcher": "@fns_files_delete",
+      "method": "DELETE",
+      "paths": ["/api/file"]
+    },
+    {
+      "matcher": "@fns_files_restore",
+      "method": "PUT",
+      "paths": ["/api/file/restore"]
+    },
+    {
+      "matcher": "@fns_folders_get",
+      "method": "GET",
+      "paths": ["/api/folder", "/api/folders", "/api/folder/notes", "/api/folder/files", "/api/folder/tree"]
+    },
+    {
+      "matcher": "@fns_folders_post",
+      "method": "POST",
+      "paths": ["/api/folder"]
+    },
+    {
+      "matcher": "@fns_folders_delete",
+      "method": "DELETE",
+      "paths": ["/api/folder"]
+    },
+    {
+      "matcher": "@fns_settings_get",
+      "method": "GET",
+      "paths": ["/api/setting", "/api/settings"]
+    },
+    {
+      "matcher": "@fns_settings_post",
+      "method": "POST",
+      "paths": ["/api/setting", "/api/setting/rename"]
+    },
+    {
+      "matcher": "@fns_settings_delete",
+      "method": "DELETE",
+      "paths": ["/api/setting"]
+    }
+  ],
+  "deniedPrefixes": [
+    "/api/admin",
+    "/api/backup",
+    "/api/git-sync",
+    "/api/mcp",
+    "/api/oauth",
+    "/api/share",
+    "/api/storage",
+    "/api/support",
+    "/api/sync-logs",
+    "/api/token",
+    "/api/tokens",
+    "/api/user/auth",
+    "/api/user/register",
+    "/api/version/probe",
+    "/api/webgui"
+  ],
+  "excludedExamples": [
+    "/api/user/register",
+    "/api/admin/config",
+    "/api/tokens",
+    "/api/token/:id/rotate",
+    "/api/backup/config",
+    "/api/storage",
+    "/api/git-sync/config",
+    "/api/share",
+    "/api/mcp",
+    "/api/webgui/config",
+    "/api/note/recycle-clear",
+    "/api/file/recycle-clear",
+    "/api/note/histories"
+  ]
+}

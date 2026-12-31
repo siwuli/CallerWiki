@@ -1,0 +1,9 @@
+# CrowdSec log acquisition example for the Caddy edge access logs.
+# Install the CrowdSec Caddy collection in the real deployment, for example:
+#   cscli collections install crowdsecurity/caddy
+# The Caddyfile.example keeps Caddy's default credential redaction enabled.
+filenames:
+  - /var/log/caddy/callerwiki-access.log
+  - /var/log/caddy/fns-access.log
+labels:
+  type: caddy

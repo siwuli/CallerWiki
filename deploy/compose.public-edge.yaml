@@ -1,0 +1,25 @@
+# Optional public-HTTPS edge overlay for CallerWiki Wiki.
+#
+# Usage (from deploy/):
+#   docker compose -f compose.yaml -f compose.fns.yaml \
+#     -f compose.public-edge.yaml [-f compose.mfa.yaml] up -d --build
+#
+# This overlay does NOT publish any additional port. The host journal remains
+# loopback-only; Caddy/FRP on the public VPS connect through the private FRP
+# tunnel. The Compose network subnet is pinned so the CallerWiki process can trust
+# only the Docker bridge gateway that forwards the host publication.
+services:
+  callerwiki:
+    environment:
+      CALLERWIKI_PUBLIC_ORIGIN: ${CALLERWIKI_PUBLIC_ORIGIN:?set the canonical https origin in deploy/.env}
+      CALLERWIKI_ALLOWED_HOSTS: ${CALLERWIKI_ALLOWED_HOSTS:?set an explicit host allowlist including the public host}
+      CALLERWIKI_ALLOWED_ORIGINS: ${CALLERWIKI_ALLOWED_ORIGINS:?set an explicit origin allowlist including the public origin}
+      CALLERWIKI_SECURE_COOKIES: "1"
+      CALLERWIKI_TRUSTED_PROXIES: ${CALLERWIKI_TRUSTED_PROXIES:?set the pinned Docker gateway/CIDR that reaches the app}
+
+networks:
+  callerwiki-internal:
+    ipam:
+      config:
+        - subnet: ${CALLERWIKI_DOCKER_SUBNET:-172.30.0.0/24}
+          gateway: ${CALLERWIKI_DOCKER_GATEWAY:-172.30.0.1}

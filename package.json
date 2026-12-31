@@ -23,7 +23,8 @@
     "backup": "node scripts/backup.ts backup",
     "backup:verify": "node scripts/backup.ts verify",
     "backup:restore": "node scripts/backup.ts restore",
-    "check-inventory": "node scripts/check-credential-inventory.ts"
+    "check-inventory": "node scripts/check-credential-inventory.ts",
+    "public-edge:check": "node scripts/check-public-edge-policy.ts"
   },
   "license": "MIT"
 }

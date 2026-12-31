@@ -1,0 +1,219 @@
+# Generic public-edge example for CallerWiki Wiki + FNS 3.7.2.
+# Replace hosts through the environment; do not put real secrets in this file.
+# The public VPS terminates TLS here and reaches the private host only through
+# FRP's loopback-bound remote ports. Direct 8787/19000 publication is forbidden.
+
+{
+	admin off
+	email {$ACME_EMAIL}
+}
+
+(fns_proxy) {
+	reverse_proxy 127.0.0.1:19001 {
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		header_up -Forwarded
+	}
+}
+
+{$CALLERWIKI_PUBLIC_HOST} {
+	encode zstd gzip
+	request_body {
+		max_size 2MB
+	}
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-origin"
+		X-Permitted-Cross-Domain-Policies "none"
+	}
+	# Caddy's default access-log encoder redacts Authorization, Cookie and
+	# Set-Cookie. Do not enable log_credentials. Keep files privated and rotated.
+	log {
+		output file /var/log/caddy/callerwiki-access.log {
+			mode 0600
+			roll_size 10MiB
+			roll_keep 5
+			roll_keep_for 168h
+		}
+		format json
+	}
+
+	# Exact production CallerWiki surface: SPA shell, the two production assets,
+	# authenticated API routes, and the caller-model MCP endpoint.
+	@callerwiki_allowed {
+		path / /assets/app.css /assets/app.js /api/* /mcp
+	}
+	handle @callerwiki_allowed {
+		reverse_proxy 127.0.0.1:18787 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-Host {host}
+			header_up -Forwarded
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
+{$FNS_PUBLIC_HOST} {
+	encode zstd gzip
+	request_body {
+		max_size 32MB
+	}
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+	}
+	log {
+		output file /var/log/caddy/fns-access.log {
+			mode 0600
+			roll_size 10MiB
+			roll_keep 5
+			roll_keep_for 168h
+		}
+		format json
+	}
+
+	# Exact FNS 3.7.2 public protocol allowlist. The same data is recorded in
+	# fns-route-allowlist.json and checked by scripts/check-public-edge-policy.ts.
+	# Registration, WebGUI/management, tokens, shares, backups, storage, git-sync,
+	# FNS native MCP, history modify operations and recycle-clear are excluded.
+	@fns_health {
+		method GET
+		path /api/health /api/version
+	}
+	@fns_user_get {
+		method GET
+		path /api/user/info /api/user/sync /api/vault
+	}
+	@fns_user_post {
+		method POST
+		path /api/user/login /api/user/change_password
+	}
+	@fns_notes_get {
+		method GET
+		path /api/note /api/notes
+	}
+	@fns_notes_post {
+		method POST
+		path /api/note /api/note/rename
+	}
+	@fns_notes_delete {
+		method DELETE
+		path /api/note
+	}
+	@fns_notes_restore {
+		method PUT
+		path /api/note/restore
+	}
+	@fns_files_get {
+		method GET
+		path /api/file /api/file/info /api/files
+	}
+	@fns_files_post {
+		method POST
+		path /api/file /api/file/rename
+	}
+	@fns_files_delete {
+		method DELETE
+		path /api/file
+	}
+	@fns_files_restore {
+		method PUT
+		path /api/file/restore
+	}
+	@fns_folders_get {
+		method GET
+		path /api/folder /api/folders /api/folder/notes /api/folder/files /api/folder/tree
+	}
+	@fns_folders_post {
+		method POST
+		path /api/folder
+	}
+	@fns_folders_delete {
+		method DELETE
+		path /api/folder
+	}
+	@fns_settings_get {
+		method GET
+		path /api/setting /api/settings
+	}
+	@fns_settings_post {
+		method POST
+		path /api/setting /api/setting/rename
+	}
+	@fns_settings_delete {
+		method DELETE
+		path /api/setting
+	}
+
+	# GET /api/user/sync is the official Obsidian/Android WebSocket endpoint.
+	# Caddy reverse_proxy forwards the Upgrade handshake unchanged; do not add
+	# a path-wide rewrite or strip Connection/Upgrade headers.
+	handle @fns_health {
+		import fns_proxy
+	}
+	handle @fns_user_get {
+		import fns_proxy
+	}
+	handle @fns_user_post {
+		import fns_proxy
+	}
+	handle @fns_notes_get {
+		import fns_proxy
+	}
+	handle @fns_notes_post {
+		import fns_proxy
+	}
+	handle @fns_notes_delete {
+		import fns_proxy
+	}
+	handle @fns_notes_restore {
+		import fns_proxy
+	}
+	handle @fns_files_get {
+		import fns_proxy
+	}
+	handle @fns_files_post {
+		import fns_proxy
+	}
+	handle @fns_files_delete {
+		import fns_proxy
+	}
+	handle @fns_files_restore {
+		import fns_proxy
+	}
+	handle @fns_folders_get {
+		import fns_proxy
+	}
+	handle @fns_folders_post {
+		import fns_proxy
+	}
+	handle @fns_folders_delete {
+		import fns_proxy
+	}
+	handle @fns_settings_get {
+		import fns_proxy
+	}
+	handle @fns_settings_post {
+		import fns_proxy
+	}
+	handle @fns_settings_delete {
+		import fns_proxy
+	}
+	handle {
+		respond 404
+	}
+}

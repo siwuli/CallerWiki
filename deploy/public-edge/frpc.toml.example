@@ -1,0 +1,26 @@
+# Private-host FRP client example. Run it on the same host as the loopback
+# Compose publications. Inject FRP_AUTH_TOKEN from a secret/environment.
+# The public VPS FRP proxy listener is loopback-only, so Caddy can reach these
+# origins but the Internet cannot.
+
+serverAddr = "edge.example.invalid"
+serverPort = 7000
+loginFailExit = false
+
+auth.method = "token"
+auth.token = "{{ .Envs.FRP_AUTH_TOKEN }}"
+transport.tls.enable = true
+
+[[proxies]]
+name = "callerwiki-origin"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8787
+remotePort = 18787
+
+[[proxies]]
+name = "fns-origin"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 19000
+remotePort = 19001
