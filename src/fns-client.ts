@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { CallerWikiError } from "./errors.ts";
+import { normalizeFolderPath } from "./folder-domain.ts";
 import { sha256Hex, stableStringify } from "./hash.ts";
 
 export const FNS_VERSION = "3.7.2";
@@ -59,6 +60,23 @@ export interface FnsWriteResult {
   path?: string;
   pathHash?: string;
   revision?: number;
+}
+
+export interface FnsFolderNode {
+  path: string;
+  name: string;
+  children: FnsFolderNode[];
+}
+
+export interface FnsFolderTree {
+  folders: FnsFolderNode[];
+  rootNoteCount?: number;
+  rootFileCount?: number;
+}
+
+export interface FnsFolderResult {
+  path?: string;
+  pathHash?: string;
 }
 
 export class FnsClientError extends CallerWikiError {
@@ -230,6 +248,20 @@ export function validateFnsPath(input: string, kind: "note" | "file"): string {
     throw new FnsClientError("FNS_PATH_INVALID", "FNS 笔记路径必须以 .md 结尾", 502);
   }
   return input;
+}
+
+/**
+ * FNS 3.7.2 path hash (pkg/util.EncodeHash32): signed 32-bit Java-style hash over
+ * UTF-16 code units. The real 3.7.2 rename handler has been observed to require
+ * both oldPathHash and pathHash explicitly in the request even though the DTO
+ * documents them as optional and the fixture filled them on the server.
+ */
+export function fnsPathHash(input: string): string {
+  let hash = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    hash = ((hash << 5) - hash + input.charCodeAt(index)) | 0;
+  }
+  return String(hash);
 }
 
 function toRecord(value: unknown): Record<string, unknown> | null {
@@ -448,6 +480,11 @@ export class FnsClient {
       throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS note 响应 path 与请求不一致", 502);
     }
     return note;
+  }
+
+  /** Lists all current note metadata without downloading content. */
+  async listAllNotes(): Promise<FnsNoteListEntry[]> {
+    return (await this.listAllNotesOnce(this.config.pageSize)).entries;
   }
 
   private async listAllNotesOnce(pageSize: number): Promise<{ entries: FnsNoteListEntry[]; pagesRead: number }> {
@@ -719,6 +756,88 @@ export class FnsClient {
     };
   }
 
+  /** Lists all attachment metadata for preflight checks; no bytes are downloaded. */
+  async listAllFiles(): Promise<FnsFileListEntry[]> {
+    return (await this.listAllFilesOnce(this.config.pageSize)).entries;
+  }
+
+  private normalizeFolderTree(value: unknown): FnsFolderTree {
+    const record = toRecord(value);
+    if (!record) {
+      throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS /api/folder/tree 响应结构无效", 502);
+    }
+    const rawFolders = record.folders;
+    if (rawFolders !== null && rawFolders !== undefined && !Array.isArray(rawFolders)) {
+      throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS /api/folder/tree 缺少 folders 数组", 502);
+    }
+    const normalizeNode = (item: unknown): FnsFolderNode => {
+      const node = toRecord(item);
+      if (!node || typeof node.path !== "string") {
+        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS 文件夹树节点缺少 path", 502);
+      }
+      const folderPath = normalizeFolderPath(node.path, "FNS 文件夹路径");
+      const rawChildren = node.children;
+      if (rawChildren !== undefined && rawChildren !== null && !Array.isArray(rawChildren)) {
+        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS 文件夹树 children 类型无效", 502);
+      }
+      return {
+        path: folderPath,
+        name: typeof node.name === "string" && node.name.trim() ? node.name.trim() : folderPath.split("/").pop() ?? folderPath,
+        children: (Array.isArray(rawChildren) ? rawChildren : []).map(normalizeNode)
+      };
+    };
+    return {
+      folders: (Array.isArray(rawFolders) ? rawFolders : []).map(normalizeNode),
+      ...(Number.isInteger(record.rootNoteCount) ? { rootNoteCount: record.rootNoteCount as number } : {}),
+      ...(Number.isInteger(record.rootFileCount) ? { rootFileCount: record.rootFileCount as number } : {})
+    };
+  }
+
+  /** Real FNS 3.7.2 GET /api/folder/tree. */
+  async fetchFolderTree(): Promise<FnsFolderTree> {
+    const data = await this.getJson("/api/folder/tree", { vault: this.config.vault });
+    return this.normalizeFolderTree(data);
+  }
+
+  private async writeFolder(
+    method: "POST" | "DELETE",
+    path: string,
+    revision: "create" | "delete"
+  ): Promise<FnsFolderResult> {
+    const safePath = normalizeFolderPath(path, "FNS 文件夹路径");
+    const { bytes } = await this.request(method, "/api/folder", {}, { vault: this.config.vault, path: safePath });
+    if (revision === "delete") {
+      return {};
+    }
+    const data = this.envelopeData(this.decodeJson(bytes));
+    const record = toRecord(data);
+    if (!record) {
+      throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS 创建文件夹响应结构无效", 502);
+    }
+    const result: FnsFolderResult = {};
+    if (typeof record.path === "string") {
+      const responsePath = normalizeFolderPath(record.path, "FNS 文件夹响应路径");
+      if (responsePath !== safePath) {
+        throw new FnsClientError("FNS_PROTOCOL_ERROR", "FNS 创建文件夹响应 path 与请求不一致", 502);
+      }
+      result.path = responsePath;
+    }
+    if (typeof record.pathHash === "string") {
+      result.pathHash = record.pathHash;
+    }
+    return result;
+  }
+
+  /** Real FNS 3.7.2 POST /api/folder: creates missing ancestors and restores soft-deleted folders. */
+  async createFolder(path: string): Promise<FnsFolderResult> {
+    return this.writeFolder("POST", path, "create");
+  }
+
+  /** Real FNS 3.7.2 DELETE /api/folder: soft-deletes only this folder record, never descendants. */
+  async deleteFolder(path: string): Promise<void> {
+    await this.writeFolder("DELETE", path, "delete");
+  }
+
   private async getFileBuffer(entry: FnsFileListEntry): Promise<Buffer> {
     const { response, bytes } = await this.request("GET", "/api/file", {
       vault: this.config.vault,
@@ -791,7 +910,9 @@ export class FnsClient {
     return this.writeNote("POST", "/api/note/rename", {
       vault: this.config.vault,
       oldPath: safeOld,
+      oldPathHash: fnsPathHash(safeOld),
       path: safeNew,
+      pathHash: fnsPathHash(safeNew),
       revision
     });
   }

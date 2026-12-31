@@ -9,6 +9,7 @@ import {
   type AuthContext
 } from "./auth.ts";
 import { ForbiddenError, NotFoundError, RateLimitError, CallerWikiError, ValidationError, toErrorPayload } from "./errors.ts";
+import { FolderManager } from "./folders.ts";
 import type { FnsSyncCoordinator } from "./fns-sync.ts";
 import {
   TrustedProxySet,
@@ -38,6 +39,7 @@ import { assertLoopbackHost } from "./http-server.ts";
 import { listenOnAllowedPort } from "./ephemeral-port.ts";
 import { AtomicCompileCoordinator } from "./atomic-compiler.ts";
 import { CALLERWIKI_SERVICE_NAME, CALLERWIKI_VERSION } from "./version.ts";
+import { buildWikiLinkIndex, parseWikiLinks, resolveWikiTarget } from "./wiki-links.ts";
 
 const MAX_BODY_BYTES = 1_048_576;
 const MAX_URL_LENGTH = 2_048;
@@ -110,6 +112,11 @@ function parseAppliesTo(url: URL): AppliesTo | undefined {
 
 function isSessionMutation(method: string): boolean {
   return method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+}
+
+function methodNotAllowed(response: http.ServerResponse, allow: string): never {
+  response.setHeader("allow", allow);
+  throw new CallerWikiError("METHOD_NOT_ALLOWED", "该接口不支持此请求方法", 405);
 }
 
 function demoCapabilities(id: string): AuthCapability[] {
@@ -444,6 +451,13 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
   };
 
   const allAccessibleSummaries = async (principal: Principal) => service.listDocs(principal);
+  const folderManager = fns ? new FolderManager(service, fns) : null;
+  const requireFolders = (): FolderManager => {
+    if (!folderManager) {
+      throw new CallerWikiError("FNS_NOT_CONFIGURED", "当前未配置 FNS 文件夹来源", 503);
+    }
+    return folderManager;
+  };
 
   const renderView = async (
     principal: Principal,
@@ -451,25 +465,9 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     allDocsOverride?: Awaited<ReturnType<CallerWikiService["listDocs"]>>
   ): Promise<Record<string, unknown>> => {
     const allDocs = allDocsOverride ?? (await allAccessibleSummaries(principal));
-    const resolveCandidates = new Map<string, Array<{ docId: string; title: string }>>();
-    for (const summary of allDocs) {
-      const keys = [
-        summary.title.trim().toLowerCase(),
-        summary.docId.toLowerCase(),
-        summary.path.replace(/^vault\//, "").replace(/\.md$/i, "").toLowerCase(),
-        (summary.path.split("/").pop() ?? "").replace(/\.md$/i, "").toLowerCase()
-      ];
-      for (const key of keys) {
-        const list = resolveCandidates.get(key) ?? [];
-        list.push({ docId: summary.docId, title: summary.title });
-        resolveCandidates.set(key, list);
-      }
-    }
-    const resolveWikiLink = (target: string): { docId: string; title: string } | null => {
-      const normalized = target.trim().replace(/\.md$/i, "").toLowerCase();
-      const found = resolveCandidates.get(normalized) ?? resolveCandidates.get(target.trim().toLowerCase());
-      return found && found.length === 1 ? found[0]! : null;
-    };
+    const wikiLinkIndex = buildWikiLinkIndex(allDocs);
+    const resolveWikiLink = (target: string): { docId: string; title: string } | null =>
+      resolveWikiTarget(wikiLinkIndex, target);
     const rendered = renderMarkdown(doc.content, {
       resolveWikiLink,
       attachments: doc.attachments
@@ -477,18 +475,13 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     const backlinks: Array<{ docId: string; title: string }> = [];
     const outlinks: Array<{ docId: string; title: string }> = [];
     const seenOut = new Set<string>();
-    for (const match of doc.content.matchAll(/\[\[([^\]|#\n]+)(?:#[^\]|\n]+)?(?:\|[^\]\n]+)?\]\]/g)) {
-      const resolved = resolveWikiLink(match[1] ?? "");
+    for (const link of parseWikiLinks(doc.content)) {
+      const resolved = resolveWikiLink(link.target);
       if (resolved && !seenOut.has(resolved.docId)) {
         seenOut.add(resolved.docId);
         outlinks.push(resolved);
       }
     }
-    const selfKeys = new Set([
-      doc.docId.toLowerCase(),
-      doc.title.trim().toLowerCase(),
-      (doc.path.split("/").pop() ?? "").replace(/\.md$/i, "").toLowerCase()
-    ]);
     for (const other of allDocs) {
       if (other.docId === doc.docId) {
         continue;
@@ -497,9 +490,8 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       if (!full) {
         continue;
       }
-      for (const match of full.content.matchAll(/\[\[([^\]|#\n]+)(?:#[^\]|\n]+)?(?:\|[^\]\n]+)?\]\]/g)) {
-        const target = (match[1] ?? "").trim().replace(/\.md$/i, "").toLowerCase();
-        if (selfKeys.has(target)) {
+      for (const link of parseWikiLinks(full.content)) {
+        if (resolveWikiLink(link.target)?.docId === doc.docId) {
           backlinks.push({ docId: other.docId, title: other.title });
           break;
         }
@@ -993,6 +985,69 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       }
     }
 
+    if (segments[1] === "folders") {
+      if (segments.length === 2) {
+        if (method === "GET") {
+          requireHuman(context, "docs:read");
+          sendJson(response, 200, await requireFolders().listTree(context.principal));
+          return;
+        }
+        if (method === "POST") {
+          requireHuman(context, "docs:write");
+          const body = await readJsonBody(request);
+          if (typeof body.path !== "string" || !Array.isArray(body.access) || body.confirmOwn !== true) {
+            throw new ValidationError("新建文件夹需要 path(string)、access(string[]) 与 confirmOwn=true");
+          }
+          const folder = await requireFolders().createFolder(context.principal, {
+            path: body.path,
+            access: body.access.map(String),
+            confirmOwn: true
+          });
+          sendJson(response, 201, { folder });
+          return;
+        }
+        if (method === "DELETE") {
+          requireHuman(context, "docs:write");
+          const body = await readJsonBody(request);
+          if (typeof body.path !== "string") {
+            throw new ValidationError("删除空文件夹需要 path 字符串");
+          }
+          sendJson(response, 200, await requireFolders().deleteEmptyFolder(context.principal, body.path));
+          return;
+        }
+        methodNotAllowed(response, "GET, POST, DELETE");
+      }
+      if (segments.length === 3 && segments[2] === "rename") {
+        if (method !== "POST") methodNotAllowed(response, "POST");
+        requireHuman(context, "docs:write");
+        const body = await readJsonBody(request);
+        if (typeof body.path !== "string" || typeof body.newPath !== "string") {
+          throw new ValidationError("移动文件夹需要 path 与 newPath 字符串");
+        }
+        sendJson(response, 200, await requireFolders().moveFolder(context.principal, {
+          path: body.path,
+          newPath: body.newPath
+        }));
+        return;
+      }
+      if (
+        segments.length === 5 &&
+        segments[3] === "operations" &&
+        (segments[4] === "resume" || segments[4] === "rollback")
+      ) {
+        if (method !== "POST") methodNotAllowed(response, "POST");
+        requireHuman(context, "docs:write");
+        await readJsonBody(request);
+        const operationId = segments[2] as string;
+        const result = segments[4] === "resume"
+          ? await requireFolders().resumeOperation(context.principal, operationId)
+          : await requireFolders().rollbackOperation(context.principal, operationId);
+        sendJson(response, 200, result);
+        return;
+      }
+      throw new NotFoundError("接口不存在");
+    }
+
     if (segments[1] === "docs") {
       if (method === "GET" && segments.length === 2) {
         requireHuman(context, "docs:read");
@@ -1099,7 +1154,10 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
           body.path,
           body.baseRevision
         );
-        sendJson(response, 200, await renderView(context.principal, renamed));
+        sendJson(response, 200, {
+          ...(await renderView(context.principal, renamed)),
+          ...(renamed.linkRepair ? { linkRepair: renamed.linkRepair } : {})
+        });
         return;
       }
       if (method === "GET" && segments.length === 4 && segments[3] === "history") {

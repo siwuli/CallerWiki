@@ -2,8 +2,9 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
-import { sha256Hex, stableStringify } from "./hash.ts";
 import { listenOnAllowedPort } from "./ephemeral-port.ts";
+import { normalizeFolderPath } from "./folder-domain.ts";
+import { sha256Hex, stableStringify } from "./hash.ts";
 
 export interface FnsFixtureNote {
   path: string;
@@ -18,6 +19,12 @@ export interface FnsFixtureFile {
   pathHash: string;
   contentHash: string;
   data: Buffer;
+}
+
+export interface FnsFixtureFolder {
+  path: string;
+  pathHash: string;
+  deleted: boolean;
 }
 
 export interface FnsFixtureRequest {
@@ -56,6 +63,7 @@ export interface FnsFixtureFailure {
   httpStatus?: number;
   code?: number;
   body?: unknown;
+  match?: (request: FnsFixtureRequest) => boolean;
 }
 
 function pathHash(pathname: string): string {
@@ -64,6 +72,11 @@ function pathHash(pathname: string): string {
 
 function contentHash(data: Buffer): string {
   return sha256Hex(data).slice(0, 16);
+}
+
+function parentFolder(filePath: string): string {
+  const separator = filePath.lastIndexOf("/");
+  return separator < 0 ? "" : filePath.slice(0, separator);
 }
 
 function toPosix(relative: string): string {
@@ -123,6 +136,7 @@ export class FnsFixture {
   readonly emptyListMode: FnsEmptyListMode;
   readonly notes = new Map<string, FnsFixtureNote>();
   readonly files = new Map<string, FnsFixtureFile>();
+  readonly folders = new Map<string, FnsFixtureFolder>();
   readonly requests: FnsFixtureRequest[] = [];
   readonly failures: FnsFixtureFailure[] = [];
   hooks: FnsFixtureHooks = {};
@@ -176,6 +190,9 @@ export class FnsFixture {
       deleted: options.deleted === true
     };
     this.notes.set(notePath, note);
+    if (!note.deleted) {
+      this.ensureFolderHierarchy(parentFolder(notePath));
+    }
     return note;
   }
 
@@ -200,6 +217,7 @@ export class FnsFixture {
       revision: current.revision + 1
     };
     this.notes.set(newPath, renamed);
+    this.ensureFolderHierarchy(parentFolder(newPath));
     return renamed;
   }
 
@@ -222,7 +240,85 @@ export class FnsFixture {
       data: bytes
     };
     this.files.set(filePath, file);
+    this.ensureFolderHierarchy(parentFolder(filePath));
     return file;
+  }
+
+  setFolder(folderPath: string, options: { deleted?: boolean } = {}): FnsFixtureFolder {
+    const normalized = normalizeFolderPath(folderPath);
+    const folder: FnsFixtureFolder = {
+      path: normalized,
+      pathHash: pathHash(normalized),
+      deleted: options.deleted === true
+    };
+    this.folders.set(normalized, folder);
+    return folder;
+  }
+
+  ensureFolderHierarchy(folderPath: string): void {
+    if (!folderPath) {
+      return;
+    }
+    const parts = normalizeFolderPath(folderPath).split("/");
+    for (let index = 1; index <= parts.length; index += 1) {
+      const current = parts.slice(0, index).join("/");
+      const existing = this.folders.get(current);
+      if (!existing || existing.deleted) {
+        this.setFolder(current);
+      }
+    }
+  }
+
+  deleteFolder(folderPath: string): FnsFixtureFolder {
+    const normalized = normalizeFolderPath(folderPath);
+    const existing = this.folders.get(normalized);
+    if (existing) {
+      existing.deleted = true;
+      return existing;
+    }
+    const deleted: FnsFixtureFolder = { path: normalized, pathHash: pathHash(normalized), deleted: true };
+    this.folders.set(normalized, deleted);
+    return deleted;
+  }
+
+  folderTree(): { folders: Array<Record<string, unknown>> | null; rootNoteCount: number; rootFileCount: number } {
+    const active = [...this.folders.values()]
+      .filter((folder) => !folder.deleted)
+      .sort((left, right) => left.path.localeCompare(right.path));
+    const noteCounts = new Map<string, number>();
+    const fileCounts = new Map<string, number>();
+    for (const note of this.notes.values()) {
+      if (!note.deleted) {
+        const parent = parentFolder(note.path);
+        noteCounts.set(parent, (noteCounts.get(parent) ?? 0) + 1);
+      }
+    }
+    for (const file of this.files.values()) {
+      const parent = parentFolder(file.path);
+      fileCounts.set(parent, (fileCounts.get(parent) ?? 0) + 1);
+    }
+    const children = new Map<string, FnsFixtureFolder[]>();
+    for (const folder of active) {
+      const parent = parentFolder(folder.path);
+      const list = children.get(parent) ?? [];
+      list.push(folder);
+      children.set(parent, list);
+    }
+    const build = (folder: FnsFixtureFolder): Record<string, unknown> => ({
+      path: folder.path,
+      name: folder.path.split("/").pop() ?? folder.path,
+      noteCount: noteCounts.get(folder.path) ?? 0,
+      fileCount: fileCounts.get(folder.path) ?? 0,
+      ...(children.get(folder.path)?.length
+        ? { children: (children.get(folder.path) ?? []).map(build) }
+        : {})
+    });
+    const roots = (children.get("") ?? []).map(build);
+    return {
+      folders: roots.length ? roots : null,
+      rootNoteCount: noteCounts.get("") ?? 0,
+      rootFileCount: fileCounts.get("") ?? 0
+    };
   }
 
   loadDirectory(rootDir: string): { notes: number; files: number } {
@@ -249,14 +345,25 @@ export class FnsFixture {
     return { notes: this.notes.size, files: this.files.size };
   }
 
-  failNext(pathname: string, options: { page?: number; count?: number; httpStatus?: number; code?: number; body?: unknown } = {}): void {
+  failNext(
+    pathname: string,
+    options: {
+      page?: number;
+      count?: number;
+      httpStatus?: number;
+      code?: number;
+      body?: unknown;
+      match?: (request: FnsFixtureRequest) => boolean;
+    } = {}
+  ): void {
     this.failures.push({
       pathname,
       page: options.page,
       remaining: options.count ?? 1,
       httpStatus: options.httpStatus ?? 500,
       code: options.code ?? 500,
-      body: options.body
+      body: options.body,
+      match: options.match
     });
   }
 
@@ -324,7 +431,8 @@ export class FnsFixture {
       (entry) =>
         entry.remaining > 0 &&
         entry.pathname === url.pathname &&
-        (entry.page === undefined || entry.page === Number(url.searchParams.get("page")))
+        (entry.page === undefined || entry.page === Number(url.searchParams.get("page"))) &&
+        (entry.match === undefined || entry.match(record))
     );
     if (failure) {
       failure.remaining -= 1;
@@ -339,6 +447,84 @@ export class FnsFixture {
     const vaultFromQuery = url.searchParams.get("vault") ?? (typeof body?.vault === "string" ? body.vault : null);
     if (vaultFromQuery !== this.vault) {
       jsonResponse(response, 200, businessFailure(414, "note vault does not exist", null));
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/folder/tree") {
+      jsonResponse(response, 200, ok(this.folderTree()));
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/folders") {
+      const parent = normalizeFolderPath(url.searchParams.get("path") ?? "root", "FNS 父文件夹路径");
+      const normalizedParent = parent === "root" ? "" : parent;
+      const folders = [...this.folders.values()]
+        .filter((folder) => !folder.deleted && parentFolder(folder.path) === normalizedParent)
+        .sort((left, right) => left.path.localeCompare(right.path))
+        .map((folder) => ({
+          path: folder.path,
+          pathHash: folder.pathHash,
+          ctime: 1_700_000_000_000,
+          mtime: 1_700_000_000_000
+        }));
+      jsonResponse(response, 200, ok(folders));
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/folder") {
+      const folderPath = url.searchParams.get("path") ?? "";
+      const folder = this.folders.get(folderPath);
+      if (!folder || folder.deleted) {
+        jsonResponse(response, 200, businessFailure(445, "folder does not exist", null));
+        return;
+      }
+      jsonResponse(response, 200, ok({
+        path: folder.path,
+        pathHash: folder.pathHash,
+        ctime: 1_700_000_000_000,
+        mtime: 1_700_000_000_000
+      }));
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/folder") {
+      if (!body || typeof body.path !== "string") {
+        jsonResponse(response, 200, businessFailure(505, "invalid folder parameters", null));
+        return;
+      }
+      let folderPath: string;
+      try {
+        folderPath = normalizeFolderPath(body.path, "FNS 文件夹路径");
+      } catch {
+        jsonResponse(response, 200, businessFailure(505, "invalid folder path", null));
+        return;
+      }
+      this.ensureFolderHierarchy(folderPath);
+      const folder = this.folders.get(folderPath) as FnsFixtureFolder;
+      jsonResponse(response, 200, ok({
+        path: folder.path,
+        pathHash: folder.pathHash,
+        ctime: 1_700_000_000_000,
+        mtime: 1_700_000_000_000
+      }));
+      return;
+    }
+
+    if (method === "DELETE" && url.pathname === "/api/folder") {
+      const contentType = request.headers["content-type"] ?? "";
+      if (!contentType.toLowerCase().includes("application/json") || !body || typeof body.path !== "string") {
+        jsonResponse(response, 200, businessFailure(305, "DELETE requires a JSON body with path", null));
+        return;
+      }
+      let folderPath: string;
+      try {
+        folderPath = normalizeFolderPath(body.path, "FNS 文件夹路径");
+      } catch {
+        jsonResponse(response, 200, businessFailure(505, "invalid folder path", null));
+        return;
+      }
+      this.deleteFolder(folderPath);
+      jsonResponse(response, 200, ok(null));
       return;
     }
 
@@ -365,7 +551,7 @@ export class FnsFixture {
       const notePath = url.searchParams.get("path") ?? "";
       const note = this.notes.get(notePath);
       if (!note || note.deleted) {
-        jsonResponse(response, 200, businessFailure(428, "note does not exist", null));
+        jsonResponse(response, 200, businessFailure(430, "note does not exist", null));
         return;
       }
       jsonResponse(response, 200, ok(this.noteDto(note, true)));
@@ -444,7 +630,7 @@ export class FnsFixture {
       }
       const existing = this.notes.get(body.oldPath);
       if (!existing || existing.deleted) {
-        jsonResponse(response, 200, businessFailure(428, "note does not exist", null));
+        jsonResponse(response, 200, businessFailure(430, "note does not exist", null));
         return;
       }
       if (body.revision !== existing.revision) {
@@ -485,7 +671,7 @@ export class FnsFixture {
       }
       const existing = this.notes.get(body.path);
       if (!existing || existing.deleted || body.pathHash !== existing.pathHash) {
-        jsonResponse(response, 200, businessFailure(428, "note does not exist", null));
+        jsonResponse(response, 200, businessFailure(430, "note does not exist", null));
         return;
       }
       if (body.revision !== existing.revision) {
@@ -519,7 +705,7 @@ export class FnsFixture {
       }
       const existing = this.notes.get(body.path);
       if (!existing || body.pathHash !== existing.pathHash) {
-        jsonResponse(response, 200, businessFailure(428, "note does not exist", null));
+        jsonResponse(response, 200, businessFailure(430, "note does not exist", null));
         return;
       }
       if (!existing.deleted || body.revision !== existing.revision) {

@@ -30,6 +30,12 @@
     routeToken: 0,
     favoriteIds: [],
     recentIds: [],
+    folderTree: null,
+    explorerExpanded: new Set(),
+    explorerExpandedLoaded: false,
+    explorerSearch: "",
+    explorerSort: "name-asc",
+    folderRecoveryBusy: false,
     candidateStatus: "pending",
     compilerDryRun: null
   };
@@ -44,6 +50,21 @@
       '"': "&quot;",
       "'": "&#39;"
     })[character]);
+  const ICONS = {
+    folder: '<path d="M2.5 5.5h5l1.6 2.1h8.4v7.4a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z"/>',
+    file: '<path d="M5 2.5h6l4 4v11H5z"/><path d="M11 2.5v4h4"/><path d="M7.5 11h5M7.5 14h4"/>',
+    chevron: '<path d="m7.5 4.5 5 5.5-5 5.5"/>',
+    plus: '<path d="M10 4v12M4 10h12"/>',
+    more: '<circle cx="5" cy="10" r="1.2" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1.2" fill="currentColor" stroke="none"/>',
+    search: '<circle cx="8.5" cy="8.5" r="5.2"/><path d="m12.5 12.5 4 4"/>',
+    folderPlus: '<path d="M2.5 5.5h5l1.6 2.1h8.4v7.4a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M10 9.5v5M7.5 12h5"/>',
+    edit: '<path d="m4 13.5-.7 3.2 3.2-.7L15.8 6.7l-2.5-2.5z"/><path d="m11.8 5.7 2.5 2.5"/>',
+    trash: '<path d="M4 6h12M7 6V3.8h6V6M5.5 6l.8 11h7.4l.8-11M8.2 9v5M11.8 9v5"/>',
+    arrow: '<path d="M4 10h12M12 6l4 4-4 4"/>',
+    warning: '<path d="M10 3.5 18 17H2z"/><path d="M10 8v4.5M10 14.6v.2"/>'
+  };
+  const icon = (name, className = "explorer-icon") =>
+    `<svg class="${className}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name] ?? ""}</svg>`;
   const safeDecode = (value) => {
     try {
       return decodeURIComponent(value);
@@ -330,38 +351,223 @@
     });
   }
 
-  function buildSidebarTree(docs) {
-    const root = { name: "", children: new Map(), docs: [] };
-    for (const doc of docs) {
-      let relative = doc.path.replace(/^vault\//, "");
-      if (relative.startsWith("notes/")) relative = relative.slice("notes/".length);
-      const parts = relative.split("/");
-      parts.pop();
-      let node = root;
-      for (const part of parts) {
-        if (!node.children.has(part)) {
-          node.children.set(part, { name: part, children: new Map(), docs: [] });
-        }
-        node = node.children.get(part);
-      }
-      node.docs.push(doc);
-    }
-    return root;
+  function relativeDocPath(mirrorPath) {
+    return String(mirrorPath ?? "").replace(/^vault\//, "");
   }
 
-  function renderTreeNode(node, depth, activeDocId) {
-    const folders = [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-    let html = "";
-    for (const folder of folders) {
-      html += `<details class="tree-group" ${depth < 2 ? "open" : ""}>
-        <summary>${escapeHtml(folder.name)}</summary>
-        <div class="tree-children">${renderTreeNode(folder, depth + 1, activeDocId)}</div>
-      </details>`;
+  function folderOfPath(filePath) {
+    const separator = String(filePath).lastIndexOf("/");
+    return separator < 0 ? "" : String(filePath).slice(0, separator);
+  }
+
+  function baseName(filePath) {
+    return String(filePath).split("/").pop() ?? String(filePath);
+  }
+
+  function explorerDocFromSummary(doc) {
+    return {
+      docId: doc.docId,
+      title: doc.title,
+      path: relativeDocPath(doc.path),
+      revision: doc.revision,
+      type: doc.type,
+      access: [...(doc.access ?? [])],
+      updatedAt: doc.createdAt ?? null
+    };
+  }
+
+  function buildFallbackExplorer() {
+    const nodes = new Map();
+    const rootDocuments = [];
+    const ensure = (folderPath) => {
+      if (!folderPath) return null;
+      const parts = folderPath.split("/");
+      for (let index = 1; index <= parts.length; index += 1) {
+        const current = parts.slice(0, index).join("/");
+        if (!nodes.has(current)) {
+          nodes.set(current, {
+            path: current,
+            name: parts[index - 1],
+            access: null,
+            owner: false,
+            canManage: false,
+            canCreateDocument: false,
+            updatedAt: null,
+            documents: [],
+            children: []
+          });
+        }
+      }
+      return nodes.get(folderPath);
+    };
+    for (const doc of state.docs) {
+      const explorerDoc = explorerDocFromSummary(doc);
+      const node = ensure(folderOfPath(explorerDoc.path));
+      if (node) node.documents.push(explorerDoc);
+      else rootDocuments.push(explorerDoc);
     }
-    for (const doc of [...node.docs].sort((a, b) => a.title.localeCompare(b.title, "zh-CN"))) {
-      html += `<button type="button" class="tree-doc ${doc.docId === activeDocId ? "active" : ""}" data-doc-id="${escapeHtml(doc.docId)}">${escapeHtml(doc.title)}</button>`;
+    const roots = [];
+    for (const node of [...nodes.values()].sort((left, right) => left.path.localeCompare(right.path, "zh-CN"))) {
+      const parent = folderOfPath(node.path);
+      if (parent && nodes.has(parent)) nodes.get(parent).children.push(node);
+      else roots.push(node);
     }
-    return html;
+    return { folders: roots, rootDocuments, pendingOperations: [] };
+  }
+
+  function persistExplorerExpanded() {
+    storeSet("callerwiki.explorer.expanded", [...state.explorerExpanded]);
+  }
+
+  function initializeExplorerExpansion(explorer) {
+    if (state.explorerExpandedLoaded) return;
+    const initial = new Set();
+    const visit = (nodes, depth) => {
+      for (const node of nodes) {
+        if (depth <= 2) initial.add(node.path);
+        visit(node.children, depth + 1);
+      }
+    };
+    visit(explorer.folders, 1);
+    state.explorerExpanded = initial;
+    state.explorerExpandedLoaded = true;
+    persistExplorerExpanded();
+  }
+
+  function expandExplorerForPath(filePath) {
+    const parts = relativeDocPath(filePath).split("/");
+    parts.pop();
+    let changed = false;
+    for (let index = 1; index <= parts.length; index += 1) {
+      const folderPath = parts.slice(0, index).join("/");
+      if (!state.explorerExpanded.has(folderPath)) {
+        state.explorerExpanded.add(folderPath);
+        changed = true;
+      }
+    }
+    if (changed) persistExplorerExpanded();
+    return changed;
+  }
+
+  function toggleExplorerFolder(folderPath) {
+    if (state.explorerExpanded.has(folderPath)) state.explorerExpanded.delete(folderPath);
+    else state.explorerExpanded.add(folderPath);
+    persistExplorerExpanded();
+    renderSidebar({ focusFolderPath: folderPath });
+  }
+
+  function findFolderNode(folderPath, explorer = state.folderTree) {
+    const visit = (nodes) => {
+      for (const node of nodes) {
+        if (node.path === folderPath) return node;
+        const found = visit(node.children);
+        if (found) return found;
+      }
+      return null;
+    };
+    return visit(explorer?.folders ?? []);
+  }
+
+  function collectFolderNodes(explorer = state.folderTree) {
+    const result = [];
+    const visit = (nodes, depth) => {
+      for (const node of nodes) {
+        result.push({ node, depth });
+        visit(node.children, depth + 1);
+      }
+    };
+    visit(explorer?.folders ?? [], 0);
+    return result;
+  }
+
+  function folderIsWithin(candidate, parent) {
+    if (!parent) return false;
+    const left = candidate.toLowerCase();
+    const right = parent.toLowerCase();
+    return left === right || left.startsWith(`${right}/`);
+  }
+
+  function explorerSortCompare(left, right, nameKey, sort) {
+    const nameCompare = String(left[nameKey]).localeCompare(String(right[nameKey]), "zh-CN");
+    if (sort === "name-desc") return -nameCompare;
+    if (sort === "updated") {
+      const leftDate = left.updatedAt ?? "";
+      const rightDate = right.updatedAt ?? "";
+      if (leftDate !== rightDate) return rightDate.localeCompare(leftDate);
+    }
+    return nameCompare;
+  }
+
+  function sortExplorerDocuments(documents, sort) {
+    return [...documents].sort((left, right) => explorerSortCompare(left, right, "title", sort));
+  }
+
+  function sortExplorerFolders(nodes, sort) {
+    return [...nodes]
+      .sort((left, right) => explorerSortCompare(left, right, "name", sort))
+      .map((node) => ({
+        ...node,
+        documents: sortExplorerDocuments(node.documents, sort),
+        children: sortExplorerFolders(node.children, sort)
+      }));
+  }
+
+  function filterExplorerFolder(node, query) {
+    if (!query) return node;
+    const folderMatches = node.name.toLowerCase().includes(query) || node.path.toLowerCase().includes(query);
+    if (folderMatches) return node;
+    const documents = node.documents.filter((doc) =>
+      doc.title.toLowerCase().includes(query) || doc.path.toLowerCase().includes(query)
+    );
+    const children = node.children.map((child) => filterExplorerFolder(child, query)).filter(Boolean);
+    if (documents.length === 0 && children.length === 0) return null;
+    return { ...node, documents, children };
+  }
+
+  function renderExplorerDocument(doc, canWrite) {
+    const active = doc.docId === state.currentDoc?.docId;
+    return `<li class="explorer-item">
+      <div class="explorer-row explorer-doc-row ${active ? "active" : ""}">
+        <button type="button" class="explorer-doc ${active ? "active" : ""}" data-doc-id="${escapeHtml(doc.docId)}" title="${escapeHtml(doc.path)}"${active ? ' aria-current="page"' : ""}>
+          ${icon("file")}<span class="explorer-label">${escapeHtml(doc.title)}</span>
+        </button>
+        ${canWrite ? `<span class="explorer-row-actions"><button type="button" class="explorer-icon-button" data-explorer-action="doc-menu" data-doc-id="${escapeHtml(doc.docId)}" aria-label="文档操作：${escapeHtml(doc.title)}" title="文档操作">${icon("more")}</button></span>` : ""}
+      </div>
+    </li>`;
+  }
+
+  function renderExplorerFolder(node, queryActive) {
+    const open = queryActive || state.explorerExpanded.has(node.path);
+    const canWrite = hasCapability("docs:write");
+    const canAddDocument = canWrite && node.canCreateDocument;
+    const canOpenMenu = canWrite && (node.canManage || node.owner);
+    const childrenMarkup = node.children.map((child) => renderExplorerFolder(child, queryActive)).join("");
+    const documentsMarkup = node.documents.map((doc) => renderExplorerDocument(doc, canWrite)).join("");
+    return `<li class="explorer-item explorer-folder" data-folder-item="${escapeHtml(node.path)}">
+      <div class="explorer-row explorer-folder-row">
+        <button type="button" class="explorer-folder-toggle" data-folder-toggle="${escapeHtml(node.path)}" aria-expanded="${open ? "true" : "false"}" title="${escapeHtml(node.path)}">
+          <span class="explorer-chevron ${open ? "open" : ""}">${icon("chevron")}</span>${icon("folder")}<span class="explorer-label">${escapeHtml(node.name)}</span>
+        </button>
+        ${canAddDocument || canOpenMenu ? `<span class="explorer-row-actions">
+          ${canAddDocument ? `<button type="button" class="explorer-icon-button" data-explorer-action="folder-new-doc" data-folder-path="${escapeHtml(node.path)}" aria-label="在 ${escapeHtml(node.name)} 新建文档" title="新建文档">${icon("plus")}</button>` : ""}
+          ${canOpenMenu ? `<button type="button" class="explorer-icon-button" data-explorer-action="folder-menu" data-folder-path="${escapeHtml(node.path)}" aria-label="${escapeHtml(node.name)} 文件夹操作" title="文件夹操作">${icon("more")}</button>` : ""}
+        </span>` : ""}
+      </div>
+      ${open && (childrenMarkup || documentsMarkup) ? `<ul class="explorer-children">${childrenMarkup}${documentsMarkup}</ul>` : ""}
+    </li>`;
+  }
+
+  function renderExplorerRecovery() {
+    const region = $("#explorer-recovery");
+    if (!region) return;
+    const operations = state.folderTree?.pendingOperations ?? [];
+    region.innerHTML = operations.map((entry) => `<div class="explorer-recovery" role="status">
+      <div class="explorer-recovery-title">${icon("warning")}<span>${escapeHtml(entry.fromPath)} → ${escapeHtml(entry.toPath)}</span></div>
+      <div class="explorer-recovery-actions">
+        <button type="button" class="button secondary small" data-explorer-action="folder-resume" data-operation-id="${escapeHtml(entry.id)}"${state.folderRecoveryBusy ? " disabled" : ""}>继续</button>
+        <button type="button" class="button secondary small danger" data-explorer-action="folder-rollback" data-operation-id="${escapeHtml(entry.id)}"${state.folderRecoveryBusy ? " disabled" : ""}>回滚</button>
+      </div>
+    </div>`).join("");
   }
 
   function docLinkList(ids, emptyText) {
@@ -372,16 +578,41 @@
     ).join("")}</div>`;
   }
 
-  function renderSidebar() {
+  function renderSidebar(options = {}) {
     const tree = $("#sidebar-tree");
     if (!tree) return;
-    tree.innerHTML = renderTreeNode(buildSidebarTree(state.docs), 0, state.currentDoc?.docId ?? "");
+    const explorer = state.folderTree ?? buildFallbackExplorer();
+    if (state.folderTree) initializeExplorerExpansion(state.folderTree);
+    const query = state.explorerSearch.trim().toLowerCase();
+    const queryActive = query.length > 0;
+    const filteredRoots = explorer.folders
+      .map((node) => filterExplorerFolder(node, query))
+      .filter(Boolean);
+    const filteredRootDocuments = explorer.rootDocuments.filter((doc) =>
+      !query || doc.title.toLowerCase().includes(query) || doc.path.toLowerCase().includes(query)
+    );
+    const sortedFolders = sortExplorerFolders(filteredRoots, state.explorerSort);
+    const sortedRootDocuments = sortExplorerDocuments(filteredRootDocuments, state.explorerSort);
+    const canWrite = hasCapability("docs:write");
+    const foldersMarkup = sortedFolders.map((node) => renderExplorerFolder(node, queryActive)).join("");
+    const documentsMarkup = sortedRootDocuments.map((doc) => renderExplorerDocument(doc, canWrite)).join("");
+    tree.innerHTML = foldersMarkup || documentsMarkup
+      ? `<ul class="explorer-root-list">${foldersMarkup}${documentsMarkup}</ul>`
+      : `<div class="explorer-empty">${queryActive ? "无匹配" : ""}</div>`;
+    renderExplorerRecovery();
+    if (options.focusFolderPath) {
+      [...tree.querySelectorAll("[data-folder-toggle]")]
+        .find((button) => button.dataset.folderToggle === options.focusFolderPath)
+        ?.focus({ preventScroll: true });
+    }
     const recent = $("#sidebar-recent");
     if (recent) recent.innerHTML = docLinkList(state.recentIds, "暂无阅读记录");
     const favorites = $("#sidebar-favs");
     if (favorites) favorites.innerHTML = docLinkList(state.favoriteIds, "暂无收藏");
     const count = $("#doc-count");
     if (count) count.textContent = String(state.docs.length);
+    const newFolder = $("#explorer-new-folder");
+    if (newFolder) newFolder.hidden = !state.folderTree;
   }
 
   function updateUserRegion() {
@@ -468,10 +699,20 @@
       </header>
       <div class="workspace">
         <aside class="sidebar" id="sidebar" aria-label="知识空间导航">
-          <section class="side-section">
-            <div class="side-heading">知识空间</div>
+          <section class="side-section explorer-section">
+            <div class="side-heading-row">
+              <div class="side-heading">文档</div>
+              <div class="side-heading-actions">
+                ${hasCapability("docs:write") ? `<button type="button" class="explorer-icon-button" id="explorer-new-folder" aria-label="新建文件夹" title="新建文件夹">${icon("folderPlus")}</button>` : ""}
+              </div>
+            </div>
             <a class="side-link" data-nav="library" href="#/library"><span>⌂ 文档</span><span class="count" id="doc-count">0</span></a>
-            <div id="sidebar-tree"></div>
+            <div class="explorer-tools">
+              <label class="explorer-search-box">${icon("search")}<span class="sr-only">筛选文件夹与文档</span><input id="explorer-search" type="search" placeholder="筛选" autocomplete="off" spellcheck="false" /></label>
+              <label class="explorer-sort-box"><span class="sr-only">排序方式</span><select id="explorer-sort" aria-label="排序方式"><option value="name-asc">名称 A–Z</option><option value="name-desc">名称 Z–A</option><option value="updated">最近更新</option></select></label>
+            </div>
+            <div id="explorer-recovery" class="explorer-recovery-list"></div>
+            <div id="sidebar-tree" class="explorer-tree" aria-label="文件夹与文档"></div>
           </section>
           <section class="side-section">
             <div class="side-heading">收藏</div>
@@ -502,12 +743,14 @@
         <a data-nav="maintenance" href="#/maintenance"><span aria-hidden="true">⌁</span><span>维护</span></a>
       </nav>`;
     setTheme(storeGet("callerwiki.theme", "light"));
+    $("#explorer-sort").value = state.explorerSort;
+    $("#explorer-search").value = state.explorerSearch;
     updateUserRegion();
     const newButton = $("#new-doc-btn");
     if (!hasCapability("docs:write")) {
       newButton.hidden = true;
     }
-    newButton.addEventListener("click", openNewDocDialog);
+    newButton.addEventListener("click", () => openNewDocDialog());
     $("#global-search").addEventListener("submit", (event) => {
       event.preventDefault();
       const query = $("#global-search-input").value.trim();
@@ -517,6 +760,16 @@
       document.body.classList.remove("context-open");
       document.body.classList.toggle("nav-open");
     });
+    $("#explorer-search").addEventListener("input", (event) => {
+      state.explorerSearch = event.target.value;
+      renderSidebar();
+    });
+    $("#explorer-sort").addEventListener("change", (event) => {
+      state.explorerSort = event.target.value;
+      storeSet("callerwiki.explorer.sort", state.explorerSort);
+      renderSidebar();
+    });
+    $("#explorer-new-folder")?.addEventListener("click", () => openNewFolderDialog(""));
     $("#scrim").addEventListener("click", closeDrawers);
     $("#theme-toggle").addEventListener("click", () => {
       setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
@@ -534,10 +787,20 @@
   }
 
   async function refreshDocs() {
-    state.docs = await api("/api/docs");
+    const [docs, folderResult] = await Promise.all([
+      api("/api/docs"),
+      api("/api/folders").then((value) => ({ value })).catch((error) => ({ error }))
+    ]);
+    state.docs = docs;
     state.docMap = new Map(state.docs.map((doc) => [doc.docId, doc]));
     state.favoriteIds = storeGet("callerwiki.favorites", []).filter((id) => state.docMap.has(id));
     state.recentIds = storeGet("callerwiki.recent", []).filter((id) => state.docMap.has(id));
+    if (folderResult.value) {
+      state.folderTree = folderResult.value;
+      initializeExplorerExpansion(state.folderTree);
+    } else {
+      state.folderTree = null;
+    }
     renderSidebar();
   }
 
@@ -594,6 +857,9 @@
   async function renderReader(doc, oldRevision = null) {
     state.currentDoc = doc;
     state.oldRevision = oldRevision;
+    if (!oldRevision && expandExplorerForPath(doc.path)) {
+      renderSidebar();
+    }
     const contextDoc = state.currentDocForContext ?? doc;
     const isFavorite = state.favoriteIds.includes(doc.docId);
     const folder = breadcrumbPath(doc.path);
@@ -911,21 +1177,85 @@
     )].sort();
   }
 
-  function openNewDocDialog() {
+  function scopeCheckboxes(name, selectedScopes) {
+    return accessScopeChoices().map((scope) => `<label><input type="checkbox" name="${escapeHtml(name)}" value="${escapeHtml(scope)}" ${selectedScopes.includes(scope) ? "checked" : ""} />${escapeHtml(scope)}</label>`).join("");
+  }
+
+  function explorerFolderOptions(selectedPath = "", excludedPrefix = "") {
+    const entries = collectFolderNodes().filter(({ node }) => !folderIsWithin(node.path, excludedPrefix));
+    return [
+      `<option value="" ${selectedPath === "" ? "selected" : ""}>根目录</option>`,
+      ...entries.map(({ node, depth }) =>
+        `<option value="${escapeHtml(node.path)}" ${selectedPath === node.path ? "selected" : ""}>${"　".repeat(depth)}${escapeHtml(node.name)}</option>`
+      )
+    ].join("");
+  }
+
+  function countFolderDocuments(node) {
+    return node.documents.length + node.children.reduce((total, child) => total + countFolderDocuments(child), 0);
+  }
+
+  function openMoveResultDialog(title, result, prefix) {
+    const repair = result.linkRepair ?? {};
+    const counts = [];
+    if (typeof result.movedDocuments === "number") counts.push(`${result.movedDocuments} 篇文档`);
+    if (typeof result.movedFolders === "number") counts.push(`${result.movedFolders} 个文件夹`);
+    let html = `<p class="sheet-result">${escapeHtml(prefix)}${counts.length ? ` ${escapeHtml(counts.join("，"))}` : ""}。</p>`;
+    if (repair.updated?.length) {
+      html += `<div class="side-heading">已更新链接</div><ul class="sheet-list">${repair.updated.map((entry) => `<li>${escapeHtml(entry.title)}</li>`).join("")}</ul>`;
+    }
+    if (repair.conflicts?.length) {
+      html += `<div class="side-heading">需处理的链接</div><div class="sheet-conflicts">${repair.conflicts.map((entry) =>
+        `<div><strong>${escapeHtml(entry.title)}</strong><ul class="sheet-list">${entry.details.map((detail) => `<li>${escapeHtml(detail)}</li>`).join("")}</ul></div>`
+      ).join("")}</div>`;
+    }
+    if (repair.hiddenConflicts) {
+      html += `<div class="notice warn">当前不可见文档中的引用未自动改写。</div>`;
+    }
+    if (repair.error) {
+      html += `<div class="notice warn">${escapeHtml(repair.error)}</div>`;
+    }
+    html += `<div class="modal-actions"><button type="button" class="button" data-close-modal>完成</button></div>`;
+    openModal(title, html, { wide: Boolean(repair.conflicts?.length) });
+  }
+
+  function openNewDocDialog(options = {}) {
     if (!hasCapability("docs:write")) {
       toast("当前身份没有新建文档权限。", "error");
       return;
     }
+    const folderPath = typeof options?.folderPath === "string" ? options.folderPath : "";
     const scopes = accessScopeChoices();
+    const storedFolder = storeGet("callerwiki.newDocFolder", "");
+    const currentFolder = state.currentDoc ? folderOfPath(relativeDocPath(state.currentDoc.path)) : "";
+    const defaultFolder = folderPath ||
+      [currentFolder, typeof storedFolder === "string" ? storedFolder : ""].find((candidate) => {
+        const node = candidate ? findFolderNode(candidate) : null;
+        return candidate === "" || Boolean(node?.canCreateDocument);
+      }) || "";
+    const folderNode = defaultFolder ? findFolderNode(defaultFolder) : null;
+    let selectedScopes = folderNode?.access?.filter((scope) => scopes.includes(scope)) ?? [];
+    if (folderNode?.access?.length && selectedScopes.length !== folderNode.access.length) {
+      toast("当前身份缺少该文件夹的访问范围，不能在此新建文档。", "error");
+      return;
+    }
+    const lastScope = storeGet("callerwiki.folderScope", []);
+    if (selectedScopes.length === 0) {
+      selectedScopes = Array.isArray(lastScope) && lastScope.length > 0 && lastScope.every((scope) => scopes.includes(scope))
+        ? lastScope
+        : scopes.length ? [scopes[0]] : [];
+    }
     openModal(
       "新建文档",
       `<form id="new-doc-form" novalidate>
         <div class="form-grid">
-          <label class="field full"><span>路径</span><input id="new-path" type="text" placeholder="notes/个人/新文档.md" value="notes/个人/新文档.md" autocomplete="off" required /></label>
-          <label class="field"><span>标题</span><input id="new-title" type="text" required /></label>
+          <label class="field"><span>位置</span><select id="new-doc-folder">${explorerFolderOptions(defaultFolder)}</select></label>
+          <label class="field"><span>文件名</span><input id="new-filename" type="text" value="新文档.md" autocomplete="off" required /></label>
+          <label class="field full"><span>标题</span><input id="new-title" type="text" required /></label>
           <label class="field"><span>类型</span><select id="new-type"><option value="note">note</option><option value="manual">manual</option><option value="reference">reference</option><option value="meeting">meeting</option></select></label>
-          <div class="field"><span class="field-label">访问范围</span><div class="check-row">${scopes.map((scope, index) => `<label><input type="checkbox" name="new-access" value="${escapeHtml(scope)}" ${index === 0 ? "checked" : ""} />${escapeHtml(scope)}</label>`).join("")}</div></div>
+          <div class="field"><span class="field-label">访问范围</span><div class="check-row">${scopeCheckboxes("new-access", selectedScopes)}</div></div>
           <label class="field"><span>适用范围</span><input id="new-applies" type="text" placeholder="product=aurora,region=north" required /></label>
+          <label class="field full"><span>路径</span><input id="new-path" type="text" value="${escapeHtml(defaultFolder ? `${defaultFolder}/新文档.md` : "新文档.md")}" readonly /></label>
           <label class="field full"><span>正文（Markdown）</span><textarea id="new-content" class="editor-draft new-doc-content"># 新文档
 
 </textarea></label>
@@ -939,6 +1269,44 @@
       </form>`,
       { wide: true }
     );
+    const folderSelect = $("#new-doc-folder");
+    const filenameInput = $("#new-filename");
+    const titleInput = $("#new-title");
+    const pathInput = $("#new-path");
+    let filenameTouched = false;
+    const sanitizeFilename = (value) => String(value ?? "").trim()
+      .replace(/[\\/:*?"<>|\x00-\x1f]/g, "-")
+      .replace(/[. ]+$/g, "")
+      .slice(0, 100);
+    const computePath = () => {
+      let name = sanitizeFilename(filenameInput.value) || "新文档";
+      if (!name.toLowerCase().endsWith(".md")) name += ".md";
+      const parent = folderSelect.value;
+      return parent ? `${parent}/${name}` : name;
+    };
+    const refreshPath = () => {
+      pathInput.value = computePath();
+    };
+    titleInput.addEventListener("input", () => {
+      if (filenameTouched) return;
+      const base = sanitizeFilename(titleInput.value).replace(/\.md$/i, "") || "新文档";
+      filenameInput.value = `${base}.md`;
+      refreshPath();
+    });
+    filenameInput.addEventListener("input", () => {
+      filenameTouched = true;
+      refreshPath();
+    });
+    folderSelect.addEventListener("change", () => {
+      const node = folderSelect.value ? findFolderNode(folderSelect.value) : null;
+      if (node?.access?.length && node.access.every((scope) => scopes.includes(scope))) {
+        for (const checkbox of $$('input[name="new-access"]', modal)) {
+          checkbox.checked = node.access.includes(checkbox.value);
+        }
+      }
+      refreshPath();
+    });
+    titleInput.focus();
     $("#new-doc-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       const errorBox = $("#new-doc-error");
@@ -957,8 +1325,8 @@
         const created = await api("/api/docs", {
           method: "POST",
           body: {
-            path: $("#new-path").value,
-            title: $("#new-title").value,
+            path: computePath(),
+            title: titleInput.value,
             type: $("#new-type").value,
             access,
             appliesTo: applies,
@@ -966,9 +1334,14 @@
             confirmOwn: $("#new-confirm").checked
           }
         });
+        storeSet("callerwiki.newDocFolder", folderSelect.value);
         closeModal();
         toast("已创建。", "success");
         await refreshDocs();
+        if (created.path) {
+          expandExplorerForPath(created.path);
+          renderSidebar();
+        }
         navigator(`doc/${encodeURIComponent(created.docId)}`);
       } catch (error) {
         errorBox.hidden = false;
@@ -979,33 +1352,58 @@
     });
   }
 
-  function openRenameDialog(doc) {
+  function openNewFolderDialog(parentPath = "") {
+    if (!hasCapability("docs:write")) {
+      toast("当前身份没有新建文件夹权限。", "error");
+      return;
+    }
+    const scopes = accessScopeChoices();
+    if (scopes.length === 0) {
+      toast("当前身份没有可用的数据范围。", "error");
+      return;
+    }
+    const parentNode = findFolderNode(parentPath);
+    const parentAccess = parentNode?.access?.every((scope) => scopes.includes(scope)) ? parentNode.access : null;
+    const lastScope = storeGet("callerwiki.folderScope", []);
+    const selectedScopes = parentAccess ?? (Array.isArray(lastScope) && lastScope.length > 0 && lastScope.every((scope) => scopes.includes(scope)) ? lastScope : [scopes[0]]);
     openModal(
-      "改名",
-      `<form id="rename-form" novalidate>
-        <label class="field"><span>新路径</span><input id="rename-path" type="text" value="${escapeHtml(doc.path.replace(/^vault\//, ""))}" autocomplete="off" required /></label>
-        <div id="rename-error" class="notice danger" role="alert" hidden></div>
+      "新建文件夹",
+      `<form id="new-folder-form" novalidate>
+        <div class="form-grid">
+          <label class="field"><span>位置</span><select id="new-folder-parent">${explorerFolderOptions(parentPath)}</select></label>
+          <label class="field"><span>名称</span><input id="new-folder-name" type="text" autocomplete="off" required /></label>
+          <div class="field full"><span class="field-label">访问范围</span><div class="check-row">${scopeCheckboxes("new-folder-access", selectedScopes)}</div></div>
+        </div>
+        <label class="check-row"><input type="checkbox" id="new-folder-confirm" /><span>由我管理此文件夹。</span></label>
+        <div id="new-folder-error" class="notice danger" role="alert" hidden></div>
         <div class="modal-actions">
           <button type="button" class="button secondary" data-close-modal>取消</button>
-          <button type="submit" class="button" id="rename-submit">改名</button>
+          <button type="submit" class="button" id="new-folder-submit">新建文件夹</button>
         </div>
       </form>`
     );
-    $("#rename-form").addEventListener("submit", async (event) => {
+    $("#new-folder-parent")?.focus();
+    $("#new-folder-form").addEventListener("submit", async (event) => {
       event.preventDefault();
-      const submit = $("#rename-submit");
-      const errorBox = $("#rename-error");
+      const submit = $("#new-folder-submit");
+      const errorBox = $("#new-folder-error");
       submit.disabled = true;
       errorBox.hidden = true;
       try {
-        const renamed = await api(`/api/docs/${encodeURIComponent(doc.docId)}/rename`, {
+        const access = $$('input[name="new-folder-access"]:checked', modal).map((input) => input.value);
+        const parent = $("#new-folder-parent").value;
+        const name = $("#new-folder-name").value.trim();
+        const path = parent ? `${parent}/${name}` : name;
+        const result = await api("/api/folders", {
           method: "POST",
-          body: { baseRevision: doc.revision, path: $("#rename-path").value }
+          body: { path, access, confirmOwn: $("#new-folder-confirm").checked }
         });
+        storeSet("callerwiki.folderScope", access);
         closeModal();
-        toast("已改名，稳定 ID 不变。", "success");
+        toast("已新建文件夹。", "success");
+        expandExplorerForPath(`${result.folder.path}/_`);
         await refreshDocs();
-        navigator(`doc/${encodeURIComponent(renamed.docId)}`);
+        renderSidebar({ focusFolderPath: result.folder.path });
       } catch (error) {
         errorBox.hidden = false;
         errorBox.textContent = error.message;
@@ -1013,6 +1411,283 @@
         submit.disabled = false;
       }
     });
+  }
+
+  function openFolderMoveDialog(folderPath) {
+    const node = findFolderNode(folderPath);
+    if (!node) {
+      toast("文件夹已不存在，请刷新。", "error");
+      return;
+    }
+    const parentPath = folderOfPath(folderPath);
+    const documentCount = countFolderDocuments(node);
+    openModal(
+      "重命名 / 移动文件夹",
+      `<form id="move-folder-form" novalidate>
+        <div class="form-grid">
+          <label class="field"><span>位置</span><select id="move-folder-parent">${explorerFolderOptions(parentPath, folderPath)}</select></label>
+          <label class="field"><span>名称</span><input id="move-folder-name" type="text" value="${escapeHtml(node.name)}" autocomplete="off" required /></label>
+          <div class="field full"><span class="field-label">新路径</span><div class="folder-target-preview mono" id="move-folder-target"></div></div>
+          <div id="move-folder-hint" class="folder-target-status" role="status"></div>
+        </div>
+        ${documentCount > 0 ? `<div class="folder-move-count">${documentCount} 篇文档</div>` : ""}
+        <div id="move-folder-error" class="notice danger" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="button secondary" data-close-modal>取消</button>
+          <button type="submit" class="button" id="move-folder-submit">移动文件夹</button>
+        </div>
+      </form>`
+    );
+    const targetPreview = $("#move-folder-target");
+    const hint = $("#move-folder-hint");
+    const submitButton = $("#move-folder-submit");
+    let submitting = false;
+    const computeTarget = () => {
+      const parent = $("#move-folder-parent").value;
+      const name = $("#move-folder-name").value.trim();
+      return parent ? `${parent}/${name}` : name;
+    };
+    const refreshTarget = () => {
+      const target = computeTarget();
+      const unchanged = !target || target === folderPath;
+      targetPreview.textContent = target || "—";
+      hint.textContent = unchanged ? "位置和名称未变化" : "";
+      submitButton.disabled = submitting || unchanged;
+    };
+    $("#move-folder-parent").addEventListener("change", refreshTarget);
+    $("#move-folder-name").addEventListener("input", refreshTarget);
+    refreshTarget();
+    $("#move-folder-name").focus();
+    $("#move-folder-name").select();
+    $("#move-folder-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const errorBox = $("#move-folder-error");
+      errorBox.hidden = true;
+      const newPath = computeTarget();
+      if (!newPath || newPath === folderPath) {
+        refreshTarget();
+        return;
+      }
+      submitting = true;
+      refreshTarget();
+      try {
+        const result = await api("/api/folders/rename", {
+          method: "POST",
+          body: { path: folderPath, newPath }
+        });
+        closeModal();
+        expandExplorerForPath(`${newPath}/_`);
+        await refreshDocs();
+        renderSidebar();
+        const outcome = result.result ?? {};
+        const needsReport = Boolean(outcome.linkRepair?.conflicts?.length || outcome.linkRepair?.hiddenConflicts || outcome.linkRepair?.error);
+        if (needsReport) openMoveResultDialog("文件夹已移动", outcome, "已移动");
+        else toast(`已移动 ${outcome.movedDocuments ?? 0} 篇文档。`, "success");
+      } catch (error) {
+        if (error.payload?.error?.code === "FOLDER_OPERATION_RECOVERY_REQUIRED") {
+          closeModal();
+          await refreshDocs();
+          toast(error.message, "error");
+        } else {
+          errorBox.hidden = false;
+          errorBox.textContent = error.message;
+        }
+      } finally {
+        submitting = false;
+        refreshTarget();
+      }
+    });
+  }
+
+  async function openMoveDocDialog(docId) {
+    if (!hasCapability("docs:write")) {
+      toast("当前身份没有移动文档权限。", "error");
+      return;
+    }
+    let doc;
+    try {
+      doc = await api(`/api/docs/${encodeURIComponent(docId)}`);
+    } catch (error) {
+      toast(error.message, "error");
+      return;
+    }
+    const relative = relativeDocPath(doc.path);
+    const parentPath = folderOfPath(relative);
+    const fileName = baseName(relative);
+    openModal(
+      "重命名 / 移动文档",
+      `<form id="move-doc-form" novalidate>
+        <div class="form-grid">
+          <label class="field"><span>位置</span><select id="move-doc-parent">${explorerFolderOptions(parentPath)}</select></label>
+          <label class="field"><span>文件名</span><input id="move-doc-name" type="text" value="${escapeHtml(fileName)}" autocomplete="off" required /></label>
+          <div class="field full"><span class="field-label">新路径</span><div class="folder-target-preview mono" id="move-doc-target"></div></div>
+          <div id="move-doc-hint" class="folder-target-status" role="status"></div>
+        </div>
+        <div id="move-doc-error" class="notice danger" role="alert" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="button secondary" data-close-modal>取消</button>
+          <button type="submit" class="button" id="move-doc-submit">移动文档</button>
+        </div>
+      </form>`
+    );
+    const targetPreview = $("#move-doc-target");
+    const hint = $("#move-doc-hint");
+    const submitButton = $("#move-doc-submit");
+    let submitting = false;
+    const computeTarget = () => {
+      const parent = $("#move-doc-parent").value;
+      let name = $("#move-doc-name").value.trim();
+      if (name && !name.toLowerCase().endsWith(".md")) name += ".md";
+      return parent ? `${parent}/${name}` : name;
+    };
+    const refreshTarget = () => {
+      const target = computeTarget();
+      const unchanged = !target || target === relative;
+      targetPreview.textContent = target || "—";
+      hint.textContent = unchanged ? "位置和文件名未变化" : "";
+      submitButton.disabled = submitting || unchanged;
+    };
+    $("#move-doc-parent").addEventListener("change", refreshTarget);
+    $("#move-doc-name").addEventListener("input", refreshTarget);
+    refreshTarget();
+    $("#move-doc-name").focus();
+    $("#move-doc-name").select();
+    $("#move-doc-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const errorBox = $("#move-doc-error");
+      errorBox.hidden = true;
+      const newPath = computeTarget();
+      if (!newPath || newPath === relative) {
+        refreshTarget();
+        return;
+      }
+      submitting = true;
+      refreshTarget();
+      try {
+        const renamed = await api(`/api/docs/${encodeURIComponent(doc.docId)}/rename`, {
+          method: "POST",
+          body: { baseRevision: doc.revision, path: newPath }
+        });
+        closeModal();
+        expandExplorerForPath(newPath);
+        await refreshDocs();
+        renderSidebar();
+        const repair = renamed.linkRepair;
+        if (repair?.conflicts?.length || repair?.hiddenConflicts || repair?.error) {
+          openMoveResultDialog("文档已移动", { linkRepair: repair }, "已移动并保留稳定 ID");
+        } else {
+          toast("已移动，稳定 ID 不变。", "success");
+        }
+        navigator(`doc/${encodeURIComponent(renamed.docId)}`);
+      } catch (error) {
+        errorBox.hidden = false;
+        errorBox.textContent = error.message;
+      } finally {
+        submitting = false;
+        refreshTarget();
+      }
+    });
+  }
+
+  function openRenameDialog(doc) {
+    void openMoveDocDialog(doc.docId);
+  }
+
+  function openFolderMenu(folderPath) {
+    const node = findFolderNode(folderPath);
+    if (!node) {
+      toast("文件夹已不存在，请刷新。", "error");
+      return;
+    }
+    openModal(
+      `文件夹 · ${node.name}`,
+      `<div class="explorer-menu">
+        <button type="button" data-folder-menu-action="new-doc">${icon("file")}<span>新建文档</span></button>
+        <button type="button" data-folder-menu-action="new-folder">${icon("folderPlus")}<span>新建子文件夹</span></button>
+        <button type="button" data-folder-menu-action="move-folder">${icon("edit")}<span>重命名 / 移动</span></button>
+        ${node.owner ? `<button type="button" class="danger" data-folder-menu-action="delete-folder">${icon("trash")}<span>删除空文件夹</span></button>` : ""}
+      </div>`
+    );
+    $$("[data-folder-menu-action]", modal).forEach((button) => {
+      button.addEventListener("click", () => {
+        const action = button.dataset.folderMenuAction;
+        closeModal();
+        if (action === "new-doc") openNewDocDialog({ folderPath });
+        else if (action === "new-folder") openNewFolderDialog(folderPath);
+        else if (action === "move-folder") openFolderMoveDialog(folderPath);
+        else if (action === "delete-folder") void deleteEmptyFolder(node);
+      });
+    });
+    $(".explorer-menu button", modal)?.focus();
+  }
+
+  function openDocMenu(docId) {
+    const summary = state.docMap.get(docId);
+    if (!summary) {
+      toast("文档已不存在，请刷新。", "error");
+      return;
+    }
+    openModal(
+      `文档 · ${summary.title}`,
+      `<div class="explorer-menu">
+        <button type="button" data-doc-menu-action="move-doc">${icon("edit")}<span>重命名 / 移动</span></button>
+        <button type="button" class="danger" data-doc-menu-action="delete-doc">${icon("trash")}<span>删除文档</span></button>
+      </div>`
+    );
+    $$("[data-doc-menu-action]", modal).forEach((button) => {
+      button.addEventListener("click", () => {
+        const action = button.dataset.docMenuAction;
+        closeModal();
+        if (action === "move-doc") void openMoveDocDialog(docId);
+        else if (action === "delete-doc") void deleteDocument(summary);
+      });
+    });
+    $(".explorer-menu button", modal)?.focus();
+  }
+
+  async function deleteEmptyFolder(node) {
+    const confirmed = await askConfirm(
+      "删除空文件夹？",
+      `仅当「${node.name}」为空时才会删除；不会递归删除文档或子文件夹。`,
+      "删除空文件夹",
+      true
+    );
+    if (!confirmed) return;
+    try {
+      await api("/api/folders", { method: "DELETE", body: { path: node.path } });
+      state.explorerExpanded.delete(node.path);
+      persistExplorerExpanded();
+      toast("已删除空文件夹。", "success");
+      await refreshDocs();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  async function runFolderRecovery(operationId, action) {
+    if (state.folderRecoveryBusy) return;
+    state.folderRecoveryBusy = true;
+    renderExplorerRecovery();
+    try {
+      await api(`/api/folders/operations/${encodeURIComponent(operationId)}/${action}`, { method: "POST", body: {} });
+      toast(action === "resume" ? "恢复操作已完成。" : "文件夹操作已回滚。", "success");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      state.folderRecoveryBusy = false;
+      await refreshDocs().catch((error) => toast(error.message, "error"));
+    }
+  }
+
+  async function handleExplorerAction(button) {
+    const action = button.dataset.explorerAction;
+    const folderPath = button.dataset.folderPath ?? "";
+    const docId = button.dataset.docId ?? "";
+    if (action === "folder-new-doc") openNewDocDialog({ folderPath });
+    else if (action === "folder-menu") openFolderMenu(folderPath);
+    else if (action === "doc-menu") openDocMenu(docId);
+    else if (action === "folder-resume") await runFolderRecovery(button.dataset.operationId ?? "", "resume");
+    else if (action === "folder-rollback") await runFolderRecovery(button.dataset.operationId ?? "", "rollback");
   }
 
   async function deleteDocument(doc) {
@@ -1850,7 +2525,7 @@
           <div class="endpoint-line"><span>端点</span><code>${escapeHtml(location.origin)}/mcp</code></div>
           <div class="notice warn">不要把 token 粘贴到对话、日志或仓库。</div>
           <details class="help-details"><summary>接入步骤</summary><ol class="caller-workflow-steps">${workflowSteps}</ol></details>
-          <details><summary>通用 MCP 客户端示例</summary><pre class="code-snippet">${escapeHtml(mcpClientExample)}</pre></details>
+          <details><summary>通用 MCP 客户端示例（token 留在外部环境）</summary><pre class="code-snippet">${escapeHtml(mcpClientExample)}</pre></details>
         </section>`;
       $("#create-user-form").addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -2020,6 +2695,13 @@
     state.mode = document.body.dataset.mode === "demo" ? "demo" : "production";
     state.demoPrincipal = storeGet("callerwiki.demoPrincipal", document.body.dataset.demoPrincipal || "admin-reviewer");
     setTheme(storeGet("callerwiki.theme", "light"));
+    const storedSort = storeGet("callerwiki.explorer.sort", "name-asc");
+    state.explorerSort = ["name-asc", "name-desc", "updated"].includes(storedSort) ? storedSort : "name-asc";
+    const storedExpanded = storeGet("callerwiki.explorer.expanded", null);
+    if (Array.isArray(storedExpanded)) {
+      state.explorerExpanded = new Set(storedExpanded.filter((entry) => typeof entry === "string"));
+      state.explorerExpandedLoaded = true;
+    }
     try {
       const options = state.mode === "demo" ? { headers: { "x-demo-principal": state.demoPrincipal } } : {};
       let response = await fetch("/api/auth/session", options);
@@ -2046,6 +2728,16 @@
     if (!target) return;
     if (target.closest("[data-close-modal]")) {
       closeModal();
+      return;
+    }
+    const explorerAction = target.closest("[data-explorer-action]");
+    if (explorerAction) {
+      void handleExplorerAction(explorerAction);
+      return;
+    }
+    const folderToggle = target.closest("[data-folder-toggle]");
+    if (folderToggle) {
+      toggleExplorerFolder(folderToggle.dataset.folderToggle ?? "");
       return;
     }
     const docButton = target.closest("[data-doc-id]");

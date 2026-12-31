@@ -10,9 +10,22 @@ import {
   validateFnsPath
 } from "./fns-client.ts";
 import { normalizeMarkdown, parseMarkdownSource } from "./frontmatter.ts";
+import {
+  ancestorFolderPaths,
+  coversScopes,
+  documentRelativePath,
+  folderPathKey,
+  folderMetaKey,
+  folderOfDocumentPath,
+  isSameOrDescendantPath,
+  sameScopeSet,
+  type FolderMeta
+} from "./folder-domain.ts";
 import { sha256Hex } from "./hash.ts";
+import { repairLinksAfterMoves } from "./link-repair.ts";
 import type { FnsCommitFile, FnsCommitNote, FnsCommitReport, CallerWikiService } from "./service.ts";
 import type { AppliesTo, DocKind, Principal } from "./types.ts";
+import type { LinkRepairReport } from "./wiki-links.ts";
 
 export interface FnsRepairItem {
   path: string;
@@ -473,9 +486,38 @@ export class FnsSyncCoordinator {
       throw new ForbiddenError("只能为自己有权访问的范围创建新文档");
     }
     const fnsPath = normalizeNewNotePath(draft.path);
-    const existing = await this.service.listDocs(principal);
-    if (existing.some((doc) => doc.path === `vault/${fnsPath}`)) {
+    const allSnapshots = await this.service.listLatestSnapshots();
+    if (
+      allSnapshots.some(
+        (snapshot) =>
+          snapshot.present && folderPathKey(documentRelativePath(snapshot.path)) === folderPathKey(fnsPath)
+      )
+    ) {
       throw new ConflictError("SOURCE_ALREADY_EXISTS", "该路径已有文档，不能静默覆盖", { path: fnsPath });
+    }
+    const access = [...new Set(draft.access)].sort();
+    const parent = folderOfDocumentPath(fnsPath);
+    const candidateFolders = [parent, ...ancestorFolderPaths(parent)].filter(Boolean);
+    for (const folderPath of candidateFolders) {
+      const metaRecord = await this.service.adapter.getRecord<FolderMeta>("folders", folderMetaKey(folderPath));
+      if (metaRecord) {
+        if (!sameScopeSet(access, metaRecord.value.access) || !coversScopes(principal.scopes, metaRecord.value.access)) {
+          throw new ConflictError("FOLDER_SCOPE_MISMATCH", "新文档必须与所在文件夹保持一致且可管理的访问范围");
+        }
+        break;
+      }
+      const directDocs = allSnapshots.filter(
+        (snapshot) =>
+          snapshot.present &&
+          folderOfDocumentPath(snapshot.path).toLowerCase() === folderPathKey(folderPath)
+      );
+      if (directDocs.length > 0) {
+        const first = [...directDocs[0]!.access].sort();
+        if (directDocs.every((doc) => sameScopeSet(doc.access, first)) && !sameScopeSet(access, first)) {
+          throw new ConflictError("FOLDER_SCOPE_MISMATCH", "新文档访问范围与所在文件夹的文档范围不一致");
+        }
+        break;
+      }
     }
     const docId = `doc-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const raw = buildNewDocument(docId, draft);
@@ -489,7 +531,7 @@ export class FnsSyncCoordinator {
     docId: string,
     newPathInput: string,
     baseRevision: number
-  ): Promise<Awaited<ReturnType<CallerWikiService["getDoc"]>>> {
+  ): Promise<Awaited<ReturnType<CallerWikiService["getDoc"]>> & { linkRepair?: LinkRepairReport }> {
     const current = await this.service.getDoc(principal, docId);
     if (current.revision !== baseRevision) {
       throw new ConflictError("REVISION_CONFLICT", "版本冲突：改名前请重新加载当前文档", {
@@ -504,13 +546,83 @@ export class FnsSyncCoordinator {
     if (newPath === oldPath) {
       return current;
     }
+    if (folderPathKey(newPath) === folderPathKey(oldPath)) {
+      throw new ConflictError("SOURCE_CASE_CONFLICT", "目标路径只改变了大小写；请使用不同的名称，避免大小写不敏感文件系统发生碰撞");
+    }
+    const snapshots = await this.service.listLatestSnapshots();
+    const targetKey = folderPathKey(newPath);
+    for (const snapshot of snapshots) {
+      if (!snapshot.present || snapshot.docId === docId) continue;
+      const relative = fnsPathFromMirrorPath(snapshot.path);
+      if (folderPathKey(relative) === targetKey) {
+        throw new ConflictError("SOURCE_ALREADY_EXISTS", "目标路径已有文档，未执行改名或移动", { path: newPath });
+      }
+      for (const ancestor of ancestorFolderPaths(newPath)) {
+        if (folderPathKey(relative) === `${folderPathKey(ancestor)}.md`) {
+          throw new ConflictError("SOURCE_PREFIX_CONFLICT", "目标文件夹路径与已有文档冲突，未执行改名或移动", {
+            path: newPath
+          });
+        }
+      }
+    }
+    const targetParent = folderOfDocumentPath(newPath);
+    for (const candidateFolder of [targetParent, ...ancestorFolderPaths(targetParent)].filter(Boolean)) {
+      const metaRecord = await this.service.adapter.getRecord<FolderMeta>(
+        "folders",
+        folderMetaKey(candidateFolder)
+      );
+      if (metaRecord) {
+        if (
+          !sameScopeSet(current.access, metaRecord.value.access) ||
+          !coversScopes(principal.scopes, metaRecord.value.access)
+        ) {
+          throw new ConflictError("FOLDER_SCOPE_MISMATCH", "目标文件夹的访问范围与文档不一致，未执行移动");
+        }
+        break;
+      }
+      const directDocs = snapshots.filter(
+        (snapshot) =>
+          snapshot.present &&
+          folderOfDocumentPath(snapshot.path).toLowerCase() === folderPathKey(candidateFolder)
+      );
+      if (directDocs.length > 0) {
+        const first = [...directDocs[0]!.access].sort();
+        if (directDocs.every((doc) => sameScopeSet(doc.access, first)) && !sameScopeSet(current.access, first)) {
+          throw new ConflictError("FOLDER_SCOPE_MISMATCH", "目标文件夹的文档访问范围与当前文档不一致，未执行移动");
+        }
+        break;
+      }
+    }
+    const folderTree = await this.client.fetchFolderTree();
+    const targetFolderKey = folderPathKey(newPath.replace(/\.md$/i, ""));
+    const conflictsWithFolder = (nodes: typeof folderTree.folders): boolean =>
+      nodes.some((node) => {
+        const key = folderPathKey(node.path);
+        return (
+          key === targetKey ||
+          key === targetFolderKey ||
+          isSameOrDescendantPath(targetKey, node.path) ||
+          conflictsWithFolder(node.children)
+        );
+      });
+    if (conflictsWithFolder(folderTree.folders)) {
+      throw new ConflictError("SOURCE_FOLDER_CONFLICT", "目标路径与现有文件夹冲突，未执行改名或移动", { path: newPath });
+    }
     const meta = await this.service.getSourceSyncMeta(docId);
     if (!meta) {
       throw new ConflictError("FNS_SOURCE_UNKNOWN", "当前文档没有 FNS 同步元数据，不能改名");
     }
     await this.client.renameNote(oldPath, newPath, meta.fnsRevision);
     await this.sync();
-    return this.service.getDoc(principal, docId);
+    const linkRepair = await repairLinksAfterMoves(
+      this.service,
+      this,
+      principal,
+      [{ docId, fromPath: oldPath, toPath: newPath }],
+      [...current.access]
+    );
+    const renamed = await this.service.getDoc(principal, docId);
+    return { ...renamed, linkRepair };
   }
 
   async deleteDocument(

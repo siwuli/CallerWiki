@@ -331,7 +331,7 @@ export class CallerWikiService {
     return record?.value ?? null;
   }
 
-  private async listLatestSnapshots(): Promise<SourceSnapshot[]> {
+  async listLatestSnapshots(): Promise<SourceSnapshot[]> {
     const states = await this.adapter.listRecords<DocState>("docs");
     const snapshots: SourceSnapshot[] = [];
     for (const state of states) {
