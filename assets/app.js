@@ -233,8 +233,10 @@
           finish(false);
           return;
         }
+        // Let any close event queued by the previous modal finish dispatching
+        // before this confirmation starts treating close as a user dismissal.
         modal.addEventListener("close", onClose);
-      }, 0);
+      }, 100);
     });
   }
 
