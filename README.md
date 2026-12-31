@@ -64,7 +64,7 @@ See [the compiler guide](docs/compiler-operations.md) for the environment contra
 
 ## Container templates
 
-Container and Compose examples live under `deploy/`. They are checked by static tests in this candidate, but this workspace does not claim a real Docker, TLS, FNS, or third-party client verification. Review the deployment guide when present and adapt every address, secret path, and allowlist to your private environment.
+Container and Compose examples live under `deploy/`. They are checked by static tests in this candidate, but this workspace does not claim a real Docker, TLS, FNS, or third-party client verification. Review [the deployment guide](docs/deployment.md) and adapt every address, secret path, and allowlist to your private environment.
 
 ## Documentation
 
@@ -76,6 +76,8 @@ Container and Compose examples live under `deploy/`. They are checked by static 
 - [Backup, verification, and restore](docs/backup.md)
 - [Optional FNS Compose overlay](docs/fns-overlay.md)
 - [Secret-free credential inventory](docs/credential-inventory.md)
+- [Deployment runbook](docs/deployment.md)
+- [MCP client setup and verification](docs/caller-mcp.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)

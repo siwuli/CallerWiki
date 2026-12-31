@@ -12,3 +12,4 @@ This history records one coherent development milestone per commit. Dates and au
 8. Added offline backup, verification, and restore commands.
 9. Added the optional hardened FNS Compose overlay and upstream-config renderer.
 10. Added the secret-free credential inventory schema and offline validator.
+11. Added deployment, caller MCP, and credential inventory guides.
