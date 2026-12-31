@@ -1,0 +1,21 @@
+# 高级可选：把整个 /data 根目录迁到一个显式宿主目录。
+#
+# 该 overlay 把服务在 /data 的挂载替换为 bind。默认 callerwiki-data
+# 命名卷声明被有意保留，供默认部署继续使用，但本 overlay 不会挂载它。
+# 状态、索引、缓存、锁和 vault 都位于 CALLERWIKI_DATA_DIR 下。
+#
+# 在 deploy/ 下合并：
+#   docker compose -f compose.yaml -f compose.data-dir.yaml up -d
+#
+# CALLERWIKI_DATA_DIR 必须是绝对路径、已预创建的目录，并允许 UID/GID 10001
+# 读写。变量未设置或为空时 Compose 插值失败；bind 明确禁止自动创建缺失目录。
+name: callerwiki
+
+services:
+  callerwiki:
+    volumes:
+      - type: bind
+        source: ${CALLERWIKI_DATA_DIR:?set an absolute pre-created data directory in deploy/.env}
+        target: /data
+        bind:
+          create_host_path: false

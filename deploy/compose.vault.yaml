@@ -1,0 +1,21 @@
+# 可选：把人类可读的 Markdown 镜像与附件单独 bind 到宿主目录。
+#
+# 命名卷仍挂载在 /data，因此认证哈希、快照、候选/审核、附件 blob、向量缓存
+# 和锁继续保存在容器数据卷中。只有嵌套的 /data/vault 被改到宿主目录。
+# 作者仍通过 CallerWiki 授权页面、调用方 MCP 或已授权的 FNS 编辑来源。
+#
+# 在 deploy/ 下合并：
+#   docker compose -f compose.yaml -f compose.vault.yaml up -d
+#
+# CALLERWIKI_VAULT_DIR 必须是绝对路径、已预创建的目录，并允许 UID/GID 10001
+# 读写。变量未设置或为空时 Compose 插值失败；bind 明确禁止自动创建缺失目录。
+name: callerwiki
+
+services:
+  callerwiki:
+    volumes:
+      - type: bind
+        source: ${CALLERWIKI_VAULT_DIR:?set an absolute pre-created vault directory in deploy/.env}
+        target: /data/vault
+        bind:
+          create_host_path: false

@@ -66,7 +66,9 @@ export function checkPublicEdgePolicy(rootDir: string): PublicEdgePolicyResult {
     "deploy/compose.fns.yaml",
     "deploy/compose.compiler.yaml",
     "deploy/compose.public-edge.yaml",
-    "deploy/compose.mfa.yaml"
+    "deploy/compose.mfa.yaml",
+    "deploy/compose.vault.yaml",
+    "deploy/compose.data-dir.yaml"
   ];
   for (const file of composeFiles) {
     const active = withoutComments(read(rootDir, file));
