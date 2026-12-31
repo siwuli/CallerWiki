@@ -88,7 +88,9 @@ test("CLI retrieval-status/rebuild 与 search：无网络状态、重建、hybri
     CALLERWIKI_EMBEDDING_EGRESS_ENABLED: "1",
     CALLERWIKI_EMBEDDING_ALLOW_PUBLISHED_KNOWLEDGE: "1",
     CALLERWIKI_EMBEDDING_ALLOW_QUERY: "1",
-    CALLERWIKI_EMBEDDING_TIMEOUT_MS: "1000",
+    // The fake server shares this process's event loop under
+    // --experimental-test-isolation=none; this is a normal-path fixture.
+    CALLERWIKI_EMBEDDING_TIMEOUT_MS: "10000",
     CALLERWIKI_EMBEDDING_RATE_PER_MINUTE: "6000",
     CALLERWIKI_EMBEDDING_VECTOR_THRESHOLD: "0.8"
   };

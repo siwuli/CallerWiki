@@ -125,7 +125,10 @@ function baseEnv(keyFile: string, overrides: Record<string, string | undefined> 
     CALLERWIKI_EMBEDDING_EGRESS_ENABLED: "1",
     CALLERWIKI_EMBEDDING_ALLOW_PUBLISHED_KNOWLEDGE: "1",
     CALLERWIKI_EMBEDDING_ALLOW_QUERY: "1",
-    CALLERWIKI_EMBEDDING_TIMEOUT_MS: "150",
+    // Normal local-mock paths share this process's event loop under
+    // --experimental-test-isolation=none. The dedicated timeout case overrides
+    // this with a short 100ms limit and a 300ms delayed mock response.
+    CALLERWIKI_EMBEDDING_TIMEOUT_MS: "10000",
     CALLERWIKI_EMBEDDING_RATE_PER_MINUTE: "6000",
     ...overrides
   };

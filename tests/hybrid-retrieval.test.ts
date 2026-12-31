@@ -163,7 +163,10 @@ function embeddingEnv(
     CALLERWIKI_EMBEDDING_EGRESS_ENABLED: "1",
     CALLERWIKI_EMBEDDING_ALLOW_PUBLISHED_KNOWLEDGE: "1",
     CALLERWIKI_EMBEDDING_ALLOW_QUERY: "1",
-    CALLERWIKI_EMBEDDING_TIMEOUT_MS: "1000",
+    // Normal local-mock paths share this process's event loop under
+    // --experimental-test-isolation=none. Keep their limit well above suite
+    // scheduling stalls; timeout cases set their own 100ms limit below.
+    CALLERWIKI_EMBEDDING_TIMEOUT_MS: "10000",
     CALLERWIKI_EMBEDDING_RATE_PER_MINUTE: "6000",
     CALLERWIKI_EMBEDDING_VECTOR_THRESHOLD: "0.8",
     CALLERWIKI_SEARCH_TOP_K: "20",
@@ -459,7 +462,7 @@ test("异步嵌入期间发生撤回：版本/状态复核后重跑，响应不�
   const dir = tempDir(t);
   const keyFile = writeKeyFile(dir);
   const env = embeddingEnv(keyFile, server.url, {
-    CALLERWIKI_EMBEDDING_TIMEOUT_MS: "2000",
+    CALLERWIKI_EMBEDDING_TIMEOUT_MS: "10000",
     CALLERWIKI_EMBEDDING_VECTOR_THRESHOLD: "0.5"
   });
   const base = await setupBaseline();
@@ -500,7 +503,7 @@ test("畸形维度、超时和 HTTP 失败都明确回退 BM25，不宣称 hybri
       const dir = tempDir(subtest);
       const keyFile = writeKeyFile(dir);
       const env = embeddingEnv(keyFile, server.url, {
-        CALLERWIKI_EMBEDDING_TIMEOUT_MS: label === "timeout" ? "100" : "1000"
+        CALLERWIKI_EMBEDDING_TIMEOUT_MS: label === "timeout" ? "100" : "10000"
       });
       const base = await setupBaseline();
       subtest.after(() => base.cleanup());
