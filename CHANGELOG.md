@@ -8,3 +8,4 @@ This history records one coherent development milestone per commit. Dates and au
 4. Added the optional, review-gated compiler adapter with explicit per-revision egress consent and unsafe-candidate quarantine; the upstream runtime remains externally supplied.
 5. Added caller-model Streamable HTTP MCP for authoring, proposals, and independent review, plus client setup documentation.
 6. Hardened the caller-only container image and separated it from optional integrations, with stronger Compose secret and allowlist defaults.
+7. Added liveness and readiness endpoints and clearer caller-model status.

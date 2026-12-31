@@ -20,6 +20,7 @@ import { renderAppShell, renderViewportProofShell } from "./web-ui-p1.ts";
 import { assertLoopbackHost } from "./http-server.ts";
 import { listenOnAllowedPort } from "./ephemeral-port.ts";
 import { AtomicCompileCoordinator } from "./atomic-compiler.ts";
+import { CALLERWIKI_SERVICE_NAME, CALLERWIKI_VERSION } from "./version.ts";
 
 const MAX_BODY_BYTES = 1_048_576;
 const MAX_URL_LENGTH = 2_048;
@@ -527,12 +528,64 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       sendAsset(response, "text/css; charset=utf-8", VERIFY_CSS);
       return;
     }
+    if (method === "GET" && url.pathname === "/api/health/live") {
+      // Liveness must stay independent from FNS/provider/network state so a
+      // transient dependency failure does not cause a restart loop.
+      sendJson(response, 200, {
+        status: "ok",
+        service: CALLERWIKI_SERVICE_NAME,
+        version: CALLERWIKI_VERSION,
+        mode
+      });
+      return;
+    }
+    if (method === "GET" && url.pathname === "/api/health/ready") {
+      // Readiness is deliberately unauthenticated but reveals only fixed
+      // booleans and local sync state. It never calls FNS, returns errors, or
+      // includes tokens, URLs, owner names, or source content.
+      let authConfigured = mode === "demo";
+      if (mode === "production" && auth) {
+        try {
+          authConfigured = await auth.isConfigured();
+        } catch {
+          authConfigured = false;
+        }
+      }
+      let fnsSyncState: "not-configured" | "never" | "syncing" | "ok" | "error" = fns ? "never" : "not-configured";
+      let fnsLastSuccessAt: string | null = null;
+      if (fns) {
+        try {
+          const syncStatus = await fns.getStatus();
+          fnsSyncState = syncStatus.state;
+          fnsLastSuccessAt = syncStatus.lastSuccessAt;
+        } catch {
+          fnsSyncState = "error";
+        }
+      }
+      const ready =
+        mode === "demo" ||
+        (authConfigured && Boolean(fns) && fnsSyncState === "ok");
+      sendJson(response, ready ? 200 : 503, {
+        status: ready ? "ready" : "not_ready",
+        ready,
+        service: CALLERWIKI_SERVICE_NAME,
+        version: CALLERWIKI_VERSION,
+        mode,
+        checks: {
+          authConfigured,
+          fnsConfigured: Boolean(fns),
+          fnsSyncState,
+          fnsLastSuccessAt
+        }
+      });
+      return;
+    }
     if (method === "GET" && url.pathname === "/api/health") {
       const compilerInfo = compiler.publicInfo;
       sendJson(response, 200, {
         status: "ok",
-        service: "callerwiki",
-        version: "0.2.0",
+        service: CALLERWIKI_SERVICE_NAME,
+        version: CALLERWIKI_VERSION,
         mode,
         simulatedCompiler: !compilerInfo.available && mode === "demo",
         llmUsed: compilerInfo.available,
@@ -542,7 +595,16 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
         compilerModel: compilerInfo.model,
         compilerUpstreamVersion: compilerInfo.upstreamVersion,
         authFailClosed: mode === "production",
-        fnsConfigured: Boolean(fns)
+        fnsConfigured: Boolean(fns),
+        liveEndpoint: "/api/health/live",
+        readyEndpoint: "/api/health/ready",
+        callerModelWorkflow: {
+          available: true,
+          transport: "streamable-http",
+          path: "/mcp",
+          serverModelRequired: false,
+          serverModelAvailable: compilerInfo.available
+        }
       });
       return;
     }

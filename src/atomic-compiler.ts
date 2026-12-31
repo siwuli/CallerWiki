@@ -1352,6 +1352,12 @@ export interface CompilerCoordinatorStatus {
   activeRunId: string | null;
   retainable: boolean;
   readyForCompile: boolean;
+  callerModelWorkflow: {
+    available: boolean;
+    transport: "streamable-http";
+    path: "/mcp";
+    serverModelRequired: boolean;
+  };
   counts: { total: number; eligible: number; excluded: number };
   eligibleSources: Array<Record<string, unknown>>;
   excludedSources: Array<Record<string, unknown>>;
@@ -1518,6 +1524,12 @@ export class AtomicCompileCoordinator {
       upstreamVersion: ATOMIC_UPSTREAM_VERSION,
       unavailableReasons: reasonCodes,
       message,
+      callerModelWorkflow: {
+        available: true,
+        transport: "streamable-http",
+        path: "/mcp",
+        serverModelRequired: false
+      },
       running,
       activeRunId: this.active?.runId ?? null,
       retainable: consentStatus.active === true,

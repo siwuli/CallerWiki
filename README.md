@@ -18,6 +18,7 @@ This repository is a sanitized open-source release candidate. The final name, co
 - An optional review-gated compiler adapter with per-revision egress consent and quarantine for unsafe or invalid candidates. The upstream compiler is not bundled.
 - Caller-model MCP over stateless Streamable HTTP JSON at `POST /mcp`, with separate author, proposal, and review capabilities. No server-side model or API key is required for this workflow.
 - A hardened caller-only container image: non-root UID 10001, read-only root filesystem, dropped capabilities, loopback port publication, and owner-only secret mounts.
+- `/api/health/live` and `/api/health/ready` endpoints; compiler unavailability is reported without blocking caller MCP.
 
 ## Quick start
 

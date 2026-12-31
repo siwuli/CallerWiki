@@ -1243,10 +1243,12 @@
         <p class="hint">当前为本地合成 demo。编译按钮只运行确定性 mock，不调用模型，也不会向外发送任何来源；真实 AtomicStrata 编译器未配置。</p></section>`;
     }
     if (!status.available) {
-      return `<section class="section-block panel-box"><div class="section-title-row"><h2>真实模型编译</h2><span class="chip danger">未配置</span></div>
+      const callerAvailable = status.callerModelWorkflow?.available === true;
+      return `<section class="section-block panel-box"><div class="section-title-row"><h2>服务器模型编译（可选）</h2><span class="chip danger">服务器编译器未启用</span></div>
         <p>${escapeHtml(status.message)}</p>
         <div class="chip-row">${(status.unavailableReasons ?? []).map((reason) => `<span class="chip danger">${escapeHtml(reason)}</span>`).join("")}</div>
-        <p class="hint">此状态下不会回退到 mock，也没有可用的编译按钮；只保留人工审核队列。</p></section>`;
+        ${callerAvailable ? `<div class="notice teal" id="caller-model-available-status" role="status"><strong>调用方模型仍可用，无需服务器模型或 API key。</strong> 任意兼容的 MCP 客户端都可以连接私有 <code>/mcp</code>，使用客户端自己的模型完成查询、条件写源、提案和独立审核；服务器不会调用模型或读取客户端模型凭据。</div>` : ""}
+        <p class="hint">服务器编译器未安装或未配置时不会回退到 mock，也没有可用的服务器编译按钮；人工审核队列和调用方 MCP 流程照常可用。</p></section>`;
     }
     const consent = status.consent ?? {};
     const active = consent.active === true;
@@ -1322,7 +1324,7 @@
       const legacyMock = compilerStatus.mode === "demo-mock";
       const canCompile = legacyMock || compilerStatus.readyForCompile === true;
       const retryLabel = compilerStatus.latestRun && ["failed", "cancelled"].includes(compilerStatus.latestRun.status) ? "重试真实编译" : "编译并生成候选（真实模型）";
-      const compileLabel = legacyMock ? "编译并生成候选（demo mock）" : compilerStatus.available ? retryLabel : "编译不可用（真实模型未配置）";
+      const compileLabel = legacyMock ? "编译并生成候选（demo mock）" : compilerStatus.available ? retryLabel : "服务器编译不可用（调用方模型可用）";
       main.innerHTML = `
         <header class="page-heading"><div><div class="eyebrow">人机边界</div><h1>维护中心</h1><p>来源同步、编译候选、人工审核与撤回都在这里完成。候选不是已发布知识，审核前不会出现在 AI 页面或 MCP。</p></div></header>
         <section class="section-block">
