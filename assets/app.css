@@ -1366,6 +1366,26 @@ body.has-context .context-panel.available {
   font-size: 13px;
 }
 
+.compiler-source-list {
+  align-items: flex-start;
+  gap: 8px 12px;
+  margin: 8px 0 14px;
+}
+
+.check-row .compiler-source-item {
+  flex: 1 1 260px;
+  min-height: 34px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  flex-wrap: wrap;
+}
+
+.compiler-source-item input:disabled + span {
+  opacity: 0.72;
+}
+
 input[type="checkbox"],
 input[type="radio"] {
   width: 16px;

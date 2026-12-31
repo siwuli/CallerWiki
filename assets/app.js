@@ -26,7 +26,8 @@
     routeToken: 0,
     favoriteIds: [],
     recentIds: [],
-    candidateStatus: "pending"
+    candidateStatus: "pending",
+    compilerDryRun: null
   };
 
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -1192,6 +1193,7 @@
         <span class="chip ${candidate.quarantined ? "danger" : candidate.operation === "withdraw" ? "warn" : "accent"}">${candidate.quarantined ? "quarantined" : escapeHtml(candidate.operation)}</span>
         <h3>${escapeHtml(candidate.title)}</h3>
         <span class="chip">${escapeHtml(candidate.kind)}</span>
+        <span class="chip">${candidate.engine === "deterministic-mock-v1" ? "mock" : "AtomicStrata"}</span>
         <span class="chip">v${candidate.proposedVersion}</span>
       </div>
       <p class="result-statement">${escapeHtml(candidate.statement)}</p>
@@ -1227,6 +1229,73 @@
     );
   }
 
+  function compilerPanelMarkup(status) {
+    if (!status) {
+      return "";
+    }
+    if (status.mode === "demo-mock") {
+      return `<section class="section-block panel-box"><div class="section-title-row"><h2>真实模型编译</h2><span class="chip">demo · deterministic-mock-v1</span></div>
+        <p class="hint">当前为本地合成 demo。编译按钮只运行确定性 mock，不调用模型，也不会向外发送任何来源；真实 AtomicStrata 编译器未配置。</p></section>`;
+    }
+    if (!status.available) {
+      return `<section class="section-block panel-box"><div class="section-title-row"><h2>真实模型编译</h2><span class="chip danger">未配置</span></div>
+        <p>${escapeHtml(status.message)}</p>
+        <div class="chip-row">${(status.unavailableReasons ?? []).map((reason) => `<span class="chip danger">${escapeHtml(reason)}</span>`).join("")}</div>
+        <p class="hint">此状态下不会回退到 mock，也没有可用的编译按钮；只保留人工审核队列。</p></section>`;
+    }
+    const consent = status.consent ?? {};
+    const active = consent.active === true;
+    const approvedKeys = new Set((consent.sources ?? []).map((entry) => `${entry.docId}@${entry.revision}`));
+    const eligible = status.eligibleSources ?? [];
+    const excluded = (status.excludedSources ?? []).map((entry) => ({ ...entry, reasons: entry.reasons ?? [] }));
+    const rows = [
+      ...eligible.map((entry) => ({ ...entry, reasons: [] })),
+      ...excluded
+    ].sort((left, right) => left.docId.localeCompare(right.docId));
+    const sourceMarkup = rows.length
+      ? `<div class="check-row compiler-source-list">${rows.map((entry) => {
+          const usable = entry.reasons.length === 0;
+          const key = `${entry.docId}@${entry.revision}`;
+          const checked = active && approvedKeys.has(key);
+          return `<label class="compiler-source-item"><input type="checkbox" data-compiler-doc="${escapeHtml(entry.docId)}" data-compiler-revision="${entry.revision}" ${checked ? "checked" : ""} ${usable ? "" : "disabled"} />
+            <span>${escapeHtml(entry.title)}</span><span class="chip">${escapeHtml(entry.docId)} · r${entry.revision}</span>
+            ${entry.reasons.map((reason) => `<span class="chip danger">${escapeHtml(reason)}</span>`).join("")}</label>`;
+        }).join("")}</div>`
+      : `<p class="hint">当前没有可选的已同步来源。</p>`;
+    const stateLabels = {
+      active: "已同意本次 revision",
+      missing: "尚未同意",
+      revoked: "已撤销",
+      stale: "来源已变化，需要重新确认"
+    };
+    const consentState = typeof consent.state === "string" ? consent.state : "missing";
+    const consentLabel = stateLabels[consentState] ?? consentState;
+    const consentDetails = active
+      ? `已由 ${escapeHtml(consent.approvedBy)} 于 ${escapeHtml(formatDate(consent.approvedAt))} 同意 ${consent.sourceCount} 篇。`
+      : (consent.reasonCodes ?? []).length
+        ? `原因：${(consent.reasonCodes ?? []).map((reason) => escapeHtml(reason)).join("、")}`
+        : "未给出当前 provider/model 与来源 revision 的出站同意。";
+    const run = status.latestRun;
+    const runStatusLabels = { running: "运行中", succeeded: "成功", failed: "失败", cancelled: "已取消", "dry-run": "干跑完成" };
+    const runStatus = run?.status ? (runStatusLabels[run.status] ?? run.status) : "";
+    const runMarkup = run
+      ? `<div class="result-meta"><span>最近运行</span><span class="chip">${escapeHtml(runStatus)}</span><span>${escapeHtml(formatDate(run.startedAt))}</span><span>候选 ${Number(run.candidatesCreated ?? 0)} · 隔离 ${Number(run.candidatesQuarantined ?? 0)} · 建议撤回 ${Number(run.withdrawalsProposed ?? 0)}</span>${run.errorCode ? `<span class="chip danger">${escapeHtml(run.errorCode)}</span>` : ""}<span class="mono">${escapeHtml(run.id)}</span></div>`
+      : `<p class="hint">还没有真实编译运行记录。</p>`;
+    const dryMarkup = state.compilerDryRun
+      ? `<div class="notice">干跑计划（未调用模型）：listed ${Number(state.compilerDryRun.counts?.listed ?? 0)} · toExtract ${Number(state.compilerDryRun.counts?.toExtract ?? 0)} · changed ${Number(state.compilerDryRun.counts?.changed ?? 0)}</div>`
+      : "";
+    return `<section class="section-block panel-box"><div class="section-title-row"><h2>真实模型编译</h2><span class="chip accent">AtomicStrata ${escapeHtml(status.upstreamVersion)}</span></div>
+      <p>${escapeHtml(status.message)}</p>
+      <div class="result-meta"><span>provider <code>${escapeHtml(status.provider)}</code></span><span>model <code>${escapeHtml(status.model)}</code></span><span>engine <code>${escapeHtml(status.engine)}</code></span></div>
+      <p class="hint">出站资格：共 ${Number(status.counts?.total ?? 0)} 篇，可发送 ${Number(status.counts?.eligible ?? 0)} 篇，排除 ${Number(status.counts?.excluded ?? 0)} 篇。只发送下面明确勾选的来源 revision；敏感内容或疑似提示注入的来源不会发送，也不显示其正文。</p>
+      ${sourceMarkup}
+      <div class="result-meta"><span>同意状态</span><span class="chip ${active ? "teal" : "warn"}">${escapeHtml(consentLabel)}</span><span>${consentDetails}</span></div>
+      ${consent.staleSources?.length ? `<div class="notice warn">${consent.staleSources.map((entry) => `<div><code>${escapeHtml(entry.docId)}</code> ${(entry.reasonCodes ?? []).map((reason) => `<span class="chip danger">${escapeHtml(reason)}</span>`).join("")}${entry.currentRevision ? ` <span>当前 r${Number(entry.currentRevision)}</span>` : ""}</div>`).join("")}</div>` : ""}
+      <div class="article-actions"><button type="button" class="button small" id="compiler-consent-btn">确认并发送所选 revision</button><button type="button" class="button secondary small" id="compiler-revoke-btn" ${active ? "" : "disabled"}>撤销出站同意</button><button type="button" class="button secondary small" id="compiler-dry-run-btn" ${active ? "" : "disabled"}>干跑检查（不调用模型）</button><button type="button" class="button secondary small" id="compiler-cancel-btn" ${status.running ? "" : "disabled"}>取消当前编译</button></div>
+      ${status.running ? `<p class="notice warn">真实编译正在运行。取消会停止子进程并丢弃临时候选；不会改动已发布知识。</p>` : ""}
+      ${dryMarkup}${runMarkup}</section>`;
+  }
+
   async function renderMaintenance() {
     hideContext();
     state.currentDoc = null;
@@ -1240,14 +1309,22 @@
       return;
     }
     try {
-      const status = await api("/api/fns/status").catch((error) => ({ error: error.message }));
-      const candidates = await api(`/api/candidates?status=${encodeURIComponent(state.candidateStatus)}`);
+      const [status, candidates, compilerStatus] = await Promise.all([
+        api("/api/fns/status").catch((error) => ({ error: error.message })),
+        api(`/api/candidates?status=${encodeURIComponent(state.candidateStatus)}`),
+        api("/api/compiler/status")
+      ]);
+      const legacyMock = compilerStatus.mode === "demo-mock";
+      const canCompile = legacyMock || compilerStatus.readyForCompile === true;
+      const retryLabel = compilerStatus.latestRun && ["failed", "cancelled"].includes(compilerStatus.latestRun.status) ? "重试真实编译" : "编译并生成候选（真实模型）";
+      const compileLabel = legacyMock ? "编译并生成候选（demo mock）" : compilerStatus.available ? retryLabel : "编译不可用（真实模型未配置）";
       main.innerHTML = `
         <header class="page-heading"><div><div class="eyebrow">人机边界</div><h1>维护中心</h1><p>来源同步、编译候选、人工审核与撤回都在这里完成。候选不是已发布知识，审核前不会出现在 AI 页面或 MCP。</p></div></header>
         <section class="section-block">
-          <div class="section-title-row"><h2>来源快照</h2><div class="article-actions"><button type="button" class="button secondary small" id="sync-fns-btn">重新同步 FNS</button><button type="button" class="button small" id="compile-btn">编译并生成候选</button></div></div>
+          <div class="section-title-row"><h2>来源快照</h2><div class="article-actions"><button type="button" class="button secondary small" id="sync-fns-btn">重新同步 FNS</button><button type="button" class="button small" id="compile-btn" ${canCompile ? "" : "disabled"}>${escapeHtml(compileLabel)}</button></div></div>
           <div id="maintenance-status">${status.error ? `<div class="notice warn">${escapeHtml(status.error)}</div>` : fnsStatusMarkup(status)}</div>
         </section>
+        ${compilerPanelMarkup(compilerStatus)}
         <section class="section-block">
           <div class="section-title-row"><h2>审核队列</h2><label class="hint">状态 <select id="candidate-status">${["pending", "approved", "rejected", "superseded"].map((name) => `<option value="${name}" ${state.candidateStatus === name ? "selected" : ""}>${name}</option>`).join("")}</select></label></div>
           <div id="candidate-list">${candidates.length ? `<div class="queue-list">${candidates.map(candidateMarkup).join("")}</div>` : `<div class="empty-state"><h2>这个状态没有候选</h2><p>${state.candidateStatus === "pending" ? "同步来源并点击“编译并生成候选”。" : "切换上面的状态查看其他历史候选。"}</p></div>`}</div>
@@ -1268,12 +1345,69 @@
         }
       });
       $("#compile-btn").addEventListener("click", async () => {
+        const compileButton = $("#compile-btn");
+        compileButton.disabled = true;
+        compileButton.textContent = "正在编译…";
+        const cancelButton = $("#compiler-cancel-btn");
+        if (cancelButton) cancelButton.disabled = false;
         try {
           const report = await api("/api/compile", { method: "POST", body: {} });
-          toast(`编译完成：扫描 ${report.scannedSources} 篇，生成 ${report.candidatesCreated} 个候选。`, "success");
+          const detail = report.candidatesQuarantined !== undefined
+            ? `；隔离 ${report.candidatesQuarantined} 个，建议撤回 ${report.withdrawalsProposed ?? 0} 个`
+            : "";
+          toast(`编译完成：扫描 ${report.scannedSources} 篇，生成 ${report.candidatesCreated} 个候选${detail}。`, "success");
           await refreshDocs();
           state.candidateStatus = "pending";
+          state.compilerDryRun = null;
           await renderMaintenance();
+        } catch (error) {
+          toast(error.message, "error");
+          await renderMaintenance();
+        }
+      });
+      $("#compiler-consent-btn")?.addEventListener("click", async () => {
+        const sources = $$("[data-compiler-doc]:checked").map((input) => ({
+          docId: input.dataset.compilerDoc,
+          revision: Number(input.dataset.compilerRevision)
+        }));
+        if (sources.length === 0) {
+          toast("请先明确勾选要发送到真实模型的来源 revision。", "error");
+          return;
+        }
+        try {
+          await api("/api/compiler/consent", { method: "POST", body: { sources } });
+          state.compilerDryRun = null;
+          toast("已记录本次 revision 的出站同意；仅这些来源会发给配置的模型端点。", "success");
+          await renderMaintenance();
+        } catch (error) {
+          toast(error.message, "error");
+          await renderMaintenance();
+        }
+      });
+      $("#compiler-revoke-btn")?.addEventListener("click", async () => {
+        try {
+          await api("/api/compiler/consent/revoke", { method: "POST", body: { reason: "reviewer 在维护中心撤销出站同意" } });
+          state.compilerDryRun = null;
+          toast("已撤销出站同意；后续真实编译不会发送来源。", "success");
+          await renderMaintenance();
+        } catch (error) {
+          toast(error.message, "error");
+        }
+      });
+      $("#compiler-dry-run-btn")?.addEventListener("click", async () => {
+        try {
+          state.compilerDryRun = await api("/api/compiler/dry-run", { method: "POST", body: {} });
+          toast("干跑完成：未调用模型，只读取上游计划计数。", "success");
+          await renderMaintenance();
+        } catch (error) {
+          toast(error.message, "error");
+          await renderMaintenance();
+        }
+      });
+      $("#compiler-cancel-btn")?.addEventListener("click", async () => {
+        try {
+          await api("/api/compiler/cancel", { method: "POST", body: {} });
+          toast("已请求取消当前编译；临时结果不会发布。", "success");
         } catch (error) {
           toast(error.message, "error");
         }

@@ -17,6 +17,7 @@ import { APP_CSS, APP_JS, VERIFY_CSS, VERIFY_JS } from "./web-assets.ts";
 import { renderAppShell, renderViewportProofShell } from "./web-ui-p1.ts";
 import { assertLoopbackHost } from "./http-server.ts";
 import { listenOnAllowedPort } from "./ephemeral-port.ts";
+import { AtomicCompileCoordinator } from "./atomic-compiler.ts";
 
 const MAX_BODY_BYTES = 1_048_576;
 const MAX_URL_LENGTH = 2_048;
@@ -29,6 +30,7 @@ export interface P1HttpOptions {
   mode: P1Mode;
   auth?: AuthService;
   fns?: FnsSyncCoordinator;
+  compiler?: AtomicCompileCoordinator;
   allowedHosts?: string[];
   allowedOrigins?: string[];
   secureCookies?: boolean;
@@ -193,6 +195,7 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
   const mode = options.mode;
   const auth = options.auth;
   const fns = options.fns;
+  const compiler = options.compiler ?? new AtomicCompileCoordinator(service, null, [], { mode });
   const secureCookies = options.secureCookies === true;
   const allowedHosts = new Set((options.allowedHosts ?? []).map((value) => value.toLowerCase()));
   const allowedOrigins = new Set((options.allowedOrigins ?? []).map((value) => value.replace(/\/+$/, "").toLowerCase()));
@@ -513,13 +516,19 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       return;
     }
     if (method === "GET" && url.pathname === "/api/health") {
+      const compilerInfo = compiler.publicInfo;
       sendJson(response, 200, {
         status: "ok",
         service: "callerwiki",
         version: "0.2.0",
         mode,
-        simulatedCompiler: true,
-        llmUsed: false,
+        simulatedCompiler: !compilerInfo.available && mode === "demo",
+        llmUsed: compilerInfo.available,
+        compilerMode: compilerInfo.mode,
+        compilerEngine: compilerInfo.engine,
+        compilerProvider: compilerInfo.provider,
+        compilerModel: compilerInfo.model,
+        compilerUpstreamVersion: compilerInfo.upstreamVersion,
         authFailClosed: mode === "production",
         fnsConfigured: Boolean(fns)
       });
@@ -855,13 +864,46 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       return;
     }
 
+    if (segments[1] === "compiler" && segments.length >= 3) {
+      requireCapability(context, "review:write");
+      if (method === "GET" && segments.length === 3 && segments[2] === "status") {
+        sendJson(response, 200, await compiler.getStatus(context.principal));
+        return;
+      }
+      if (method === "POST" && segments.length === 3 && segments[2] === "consent") {
+        const body = await readJsonBody(request);
+        sendJson(response, 200, await compiler.grantConsent(context.principal, body.sources));
+        return;
+      }
+      if (method === "POST" && segments.length === 4 && segments[2] === "consent" && segments[3] === "revoke") {
+        const body = await readJsonBody(request);
+        const reason = typeof body.reason === "string" ? body.reason : undefined;
+        sendJson(response, 200, await compiler.revokeConsent(context.principal, reason));
+        return;
+      }
+      if (method === "POST" && segments.length === 3 && segments[2] === "dry-run") {
+        await readJsonBody(request);
+        sendJson(response, 200, await compiler.dryRun(context.principal));
+        return;
+      }
+      if (method === "POST" && segments.length === 3 && segments[2] === "cancel") {
+        await readJsonBody(request);
+        sendJson(response, 200, await compiler.cancelCompile(context.principal));
+        return;
+      }
+    }
     if (segments[1] === "compile" && method === "POST" && segments.length === 2) {
       requireCapability(context, "review:write");
-      if (fns) {
+      if (compiler.available) {
+        sendJson(response, 200, await compiler.compile(context.principal));
+      } else if (mode === "demo" && fns) {
         const result = await fns.compileCandidates();
         sendJson(response, 200, { ...result.compile, sync: result.sync.status });
-      } else {
+      } else if (mode === "demo") {
         sendJson(response, 200, await service.compileCandidates());
+      } else {
+        // Production must never silently fall back to deterministic-mock-v1.
+        sendJson(response, 200, await compiler.compile(context.principal));
       }
       return;
     }
@@ -1006,7 +1048,7 @@ export async function startP1HttpServer(
   const server = createP1HttpServer(service, options);
   server.maxHeadersCount = 100;
   server.headersTimeout = 15_000;
-  server.requestTimeout = 30_000;
+  server.requestTimeout = Math.max(30_000, options.compiler?.requestTimeoutMs ?? 30_000);
   server.keepAliveTimeout = 5_000;
   const address = await listenOnAllowedPort(server, port, host);
   const printableHost = address.family === "IPv6" ? `[${address.address}]` : address.address;

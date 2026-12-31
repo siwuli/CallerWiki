@@ -1,0 +1,30 @@
+# Optional server-side compiler overlay. It does not install or bundle the
+# upstream compiler or any SDK. Install the upstream CLI separately, review
+# its own and transitive license terms, then supply that directory here.
+#
+#   CALLERWIKI_COMPILER_RUNTIME_DIR=../compiler-runtime
+#   docker compose -f compose.yaml -f compose.compiler.yaml up -d
+#
+# The default caller-only stack remains usable without this overlay.
+name: callerwiki
+
+services:
+  callerwiki:
+    volumes:
+      - type: bind
+        source: ${CALLERWIKI_COMPILER_RUNTIME_DIR:-../compiler-runtime}
+        target: /app/compiler-runtime
+        read_only: true
+    environment:
+      CALLERWIKI_COMPILER_PROVIDER: ${CALLERWIKI_COMPILER_PROVIDER:-anthropic}
+      CALLERWIKI_COMPILER_MODEL: ${CALLERWIKI_COMPILER_MODEL:?set an approved model in deploy/.env}
+      CALLERWIKI_COMPILER_BASE_URL: ${CALLERWIKI_COMPILER_BASE_URL:?set an approved Anthropic-compatible endpoint in deploy/.env}
+      CALLERWIKI_COMPILER_API_KEY_FILE: /run/secrets/compiler_api_key
+      CALLERWIKI_COMPILER_TIMEOUT_MS: ${CALLERWIKI_COMPILER_TIMEOUT_MS:-120000}
+      CALLERWIKI_COMPILER_WORK_DIR: /data/compiler-runs
+    secrets:
+      - compiler_api_key
+
+secrets:
+  compiler_api_key:
+    file: ${CALLERWIKI_SECRETS_DIR:-./secrets}/compiler_api_key

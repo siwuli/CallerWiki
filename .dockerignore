@@ -4,6 +4,7 @@ runtime
 data
 coverage
 node_modules
+compiler-runtime/node_modules
 .venv
 tests/.tmp
 deploy/secrets

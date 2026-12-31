@@ -11,6 +11,11 @@ import { AuthService, readBootstrapPassword } from "./auth.ts";
 import { FnsClient, fnsConfigFromEnv, validateFnsConfig } from "./fns-client.ts";
 import { FnsFixture } from "./fns-fixture.ts";
 import { FnsSyncCoordinator } from "./fns-sync.ts";
+import {
+  AtomicCompileCoordinator,
+  AtomicStrataCompiler,
+  loadAtomicCompilerConfig
+} from "./atomic-compiler.ts";
 import type { AppliesTo, CandidateStatus, Principal } from "./types.ts";
 
 export interface CliIo {
@@ -38,10 +43,17 @@ const USAGE = `CallerWiki Wiki P1 CLI（零运行时依赖，Node.js 24+）
   node src/server.ts preview --fixtures fixtures/demo-vault --data runtime/p1-preview [--port 8788] [--reset]
   node src/server.ts mcp --data <dir> --principal <demo-id> [--p1]
   node src/server.ts mcp --data <dir> --token-env CALLERWIKI_MCP_TOKEN
+  node src/server.ts compiler-status --data <dir> --principal <reviewer>
+  node src/server.ts compiler-consent --data <dir> --principal <reviewer> --sources <docId@rev,...>
+  node src/server.ts compiler-revoke-consent --data <dir> --principal <reviewer>
+  node src/server.ts compiler-dry-run --data <dir> --principal <reviewer>
+  node src/server.ts compiler-compile --data <dir> --principal <reviewer>
+  node src/server.ts compiler-cancel --data <dir> --principal <reviewer>
 
 演示身份：alpha-reader / beta-reader / gamma-reader / admin-reviewer（仅 --mode demo / preview 的 loopback 合成身份）。
 生产 serve 默认 fail closed：需要已有本地 owner、FNS 权威来源与内部私有 URL；不接受 x-demo-principal。
-密码/token 只从环境变量或 secret file 读取；P1 编译引擎仍是确定性 mock（deterministic-mock-v1），不调用任何模型。`;
+密码/token 只从环境变量或 secret file 读取；旧 compile 命令仅用于合成确定性 mock（deterministic-mock-v1）。
+真实模型编译器只在显式 CALLERWIKI_COMPILER_* 配置和当前 revision 的 reviewer 出站同意后由 compiler-compile 调用；生产 serve 不会回退到 mock。`;
 
 function parseFlags(args: string[]): { flags: Map<string, string>; booleans: Set<string> } {
   const flags = new Map<string, string>();
@@ -136,6 +148,32 @@ function openFnsCoordinator(service: CallerWikiService, env: Record<string, stri
   return new FnsSyncCoordinator(service, new FnsClient(config));
 }
 
+function openCompilerCoordinator(
+  service: CallerWikiService,
+  env: Record<string, string | undefined>,
+  mode: "production" | "demo"
+): AtomicCompileCoordinator {
+  const { config, unavailableReasons } = loadAtomicCompilerConfig(env);
+  const compiler = config ? new AtomicStrataCompiler(config) : null;
+  return new AtomicCompileCoordinator(service, compiler, unavailableReasons, { mode });
+}
+
+function compilerSelections(raw: string): Array<{ docId: string; revision: number }> {
+  return raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .map((part) => {
+      const at = part.lastIndexOf("@");
+      const docId = at > 0 ? part.slice(0, at) : "";
+      const revision = at > 0 ? Number(part.slice(at + 1)) : NaN;
+      if (!docId || !Number.isInteger(revision) || revision < 1) {
+        throw new ValidationError("--sources 格式应为 docId@revision,docId@revision");
+      }
+      return { docId, revision };
+    });
+}
+
 function printJson(io: CliIo, value: unknown): void {
   io.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
@@ -166,6 +204,36 @@ export async function runCli(
       const service = await openService(requireFlag(flags, "data"));
       printJson(io, await service.compileCandidates());
       return 0;
+    }
+    if (command.startsWith("compiler-")) {
+      const service = await openService(requireFlag(flags, "data"));
+      const principal = requirePrincipal(flags);
+      const coordinator = openCompilerCoordinator(service, env, "production");
+      if (command === "compiler-status") {
+        printJson(io, await coordinator.getStatus(principal));
+        return 0;
+      }
+      if (command === "compiler-consent") {
+        printJson(io, await coordinator.grantConsent(principal, compilerSelections(requireFlag(flags, "sources"))));
+        return 0;
+      }
+      if (command === "compiler-revoke-consent") {
+        printJson(io, await coordinator.revokeConsent(principal, flags.get("reason")));
+        return 0;
+      }
+      if (command === "compiler-dry-run") {
+        printJson(io, await coordinator.dryRun(principal));
+        return 0;
+      }
+      if (command === "compiler-compile") {
+        printJson(io, await coordinator.compile(principal));
+        return 0;
+      }
+      if (command === "compiler-cancel") {
+        printJson(io, await coordinator.cancelCompile(principal));
+        return 0;
+      }
+      throw new ValidationError(`未知编译命令：${command}`);
     }
     if (command === "fns-sync") {
       const service = await openService(requireFlag(flags, "data"));
@@ -293,6 +361,7 @@ export async function runCli(
         mode: "production",
         auth,
         fns: sync,
+        compiler: openCompilerCoordinator(service, env, "production"),
         host,
         port,
         secureCookies: env.CALLERWIKI_SECURE_COOKIES === "1",

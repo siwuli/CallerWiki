@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ConflictError, ForbiddenError, NotFoundError, CallerWikiError, ValidationError } from "./errors.ts";
-import { extractClaims, lineAt, normalizeMarkdown, parseMarkdownSource } from "./frontmatter.ts";
+import { extractClaims, normalizeMarkdown, parseMarkdownSource } from "./frontmatter.ts";
 import { sha256Hex } from "./hash.ts";
 import { MOCK_ENGINE, compileMock, itemContentHash, locatorFor } from "./mock-compiler.ts";
 import { canAccess, evaluateSearchQuery, matchesAppliesTo } from "./search.ts";
@@ -706,8 +706,9 @@ export class CallerWikiService {
           updatedAt: now,
           withdrawnAt: now,
           withdrawalReason: reason,
-          simulated: true,
-          engine: MOCK_ENGINE
+          ...(current.compilerProvenance ? { compilerProvenance: current.compilerProvenance } : {}),
+          simulated: current.simulated,
+          engine: current.engine
         };
         await this.adapter.putRecord(
           "itemVersions",
@@ -1062,8 +1063,15 @@ export class CallerWikiService {
       if (!snapshot || !snapshot.present || snapshot.raw === null || snapshot.contentHash !== evidence.sourceContentHash) {
         throw new ConflictError("CANDIDATE_STALE_EVIDENCE", "候选证据快照不存在或不匹配");
       }
-      const rawLine = lineAt(snapshot.raw, evidence.lineStart);
-      if (rawLine === null || rawLine.trim() !== evidence.quote) {
+      const evidenceLines = snapshot.raw.split("\n").slice(evidence.lineStart - 1, evidence.lineEnd);
+      const evidenceQuote = evidence.lineEnd >= evidence.lineStart ? evidenceLines.join("\n").trim() : "";
+      if (
+        evidenceQuote === "" ||
+        evidence.lineEnd < evidence.lineStart ||
+        evidence.lineEnd > snapshot.raw.split("\n").length ||
+        evidenceQuote !== evidence.quote ||
+        sha256Hex(evidence.quote) !== evidence.quoteSha256
+      ) {
         throw new ConflictError("CANDIDATE_STALE_EVIDENCE", "候选证据行与快照不一致");
       }
       if (candidate.operation === "upsert") {
@@ -1122,8 +1130,9 @@ export class CallerWikiService {
           previousVersion: candidate.baseItemVersion === 0 ? null : candidate.baseItemVersion,
           publishedAt: currentItem?.publishedAt ?? now,
           updatedAt: now,
-          simulated: true,
-          engine: MOCK_ENGINE
+          ...(candidate.compilerProvenance ? { compilerProvenance: candidate.compilerProvenance } : {}),
+          simulated: candidate.simulated,
+          engine: candidate.engine
         };
       } else {
         const base = currentItem as KnowledgeItem;
@@ -1145,8 +1154,9 @@ export class CallerWikiService {
           updatedAt: now,
           withdrawnAt: now,
           withdrawalReason: reason?.trim() || "源版本变更后锚点缺失，审核通过撤回候选",
-          simulated: true,
-          engine: MOCK_ENGINE
+          ...(base.compilerProvenance ? { compilerProvenance: base.compilerProvenance } : {}),
+          simulated: base.simulated,
+          engine: base.engine
         };
       }
       const versionValue: ItemVersionRecord = { ...newItem, archivedAt: now };
@@ -1238,8 +1248,9 @@ export class CallerWikiService {
         updatedAt: now,
         withdrawnAt: now,
         withdrawalReason: reason.trim(),
-        simulated: true,
-        engine: MOCK_ENGINE
+        ...(item.compilerProvenance ? { compilerProvenance: item.compilerProvenance } : {}),
+        simulated: item.simulated,
+        engine: item.engine
       };
       await this.adapter.putRecord(
         "itemVersions",
@@ -1319,8 +1330,9 @@ export class CallerWikiService {
       evidence,
       ...(item.fromKey ? { fromKey: item.fromKey } : {}),
       ...(item.toKey ? { toKey: item.toKey } : {}),
-      simulated: true,
-      engine: MOCK_ENGINE
+      ...(item.compilerProvenance ? { compilerProvenance: item.compilerProvenance } : {}),
+      simulated: item.simulated,
+      engine: item.engine
     };
   }
 

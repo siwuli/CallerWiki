@@ -15,6 +15,7 @@ This repository is a sanitized open-source release candidate. The final name, co
 - Owner bootstrap, scrypt-based password storage, hashed bearer tokens, CSRF/Origin/Host checks, and a responsive web UI.
 - Optional FNS 3.7.2 adapter for conditional source writes and consistent snapshots.
 - Empty FNS pages are handled as empty pages; repeated pagination and per-note revision checks detect drift.
+- An optional review-gated compiler adapter with per-revision egress consent and quarantine for unsafe or invalid candidates. The upstream compiler is not bundled.
 
 ## Quick start
 
@@ -45,10 +46,19 @@ The default test command runs locally without real accounts, real credentials, e
 
 Demo principals and `--mode demo` are loopback-only development tools. They must not be used as production authentication. Read [the architecture guide](docs/architecture.md) and [the security policy](SECURITY.md) before exposing an instance beyond a trusted host.
 
+## Optional external compiler
+
+The repository does not bundle, install, or redistribute the upstream compiler, its dependency tree, or any SDK. The source adapter targets a separately supplied `llm-wiki-compiler` 1.8.0 CLI. Review the upstream package and all of its transitive license terms before installing it.
+
+Real-runtime compiler tests run only when a compatible CLI is supplied through `CALLERWIKI_COMPILER_CLI_PATH` or installed at `compiler-runtime/node_modules/llm-wiki-compiler/dist/cli.js`. Otherwise those tests report as skipped; the core caller workflow and its tests do not depend on the compiler.
+
+See [the compiler guide](docs/compiler-operations.md) for the environment contract, consent flow, and limitations.
+
 ## Documentation
 
 - [Architecture and data model](docs/architecture.md)
 - [FNS integration and token handling](docs/fns-operations.md)
+- [Optional external compiler integration](docs/compiler-operations.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)

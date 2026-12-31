@@ -1,6 +1,19 @@
 export type DocKind = "note" | "manual" | "reference" | "meeting";
 export type ItemKind = "fact" | "relation" | "manual";
 export type AppliesTo = Record<string, string>;
+export type CompilerEngine =
+  | "deterministic-mock-v1"
+  | "atomicstrata-llm-wiki-compiler-1.8.0";
+
+export interface CompilerProvenance {
+  provider: "anthropic";
+  model: string;
+  upstreamVersion: "1.8.0";
+  slug: string;
+  upstreamCandidateId: string;
+  generatedAt: string | null;
+  promptVersion: string | null;
+}
 
 export interface Principal {
   id: string;
@@ -95,8 +108,9 @@ export interface Candidate {
   decidedAt?: string;
   createdAt: string;
   candidateHash: string;
-  simulated: true;
-  engine: "deterministic-mock-v1";
+  simulated: boolean;
+  engine: CompilerEngine;
+  compilerProvenance?: CompilerProvenance;
 }
 
 export interface KnowledgeItem {
@@ -117,8 +131,9 @@ export interface KnowledgeItem {
   updatedAt: string;
   withdrawnAt?: string;
   withdrawalReason?: string;
-  simulated: true;
-  engine: "deterministic-mock-v1";
+  simulated: boolean;
+  engine: CompilerEngine;
+  compilerProvenance?: CompilerProvenance;
 }
 
 export interface ItemVersionRecord extends KnowledgeItem {
@@ -168,8 +183,9 @@ export interface PublicItem {
   evidence: PublicEvidence[];
   fromKey?: string;
   toKey?: string;
-  simulated: true;
-  engine: "deterministic-mock-v1";
+  simulated: boolean;
+  engine: CompilerEngine;
+  compilerProvenance?: CompilerProvenance;
 }
 
 export interface WithdrawnTombstone {

@@ -1,4 +1,6 @@
-# CallerWiki image. No third-party npm dependencies are installed.
+# CallerWiki Wiki P2 image. The CallerWiki app itself has no third-party npm dependencies.
+# The pinned AtomicStrata llm-wiki-compiler 1.8.0 runtime is installed on Linux
+# from its own lockfile; Windows node_modules from the checkout are never copied.
 # Rebuild periodically to pick up upstream Node base-image security fixes.
 FROM node:24.19.0-bookworm-slim
 
@@ -13,6 +15,9 @@ RUN groupadd --system --gid 10001 callerwiki \
     && chown -R 10001:10001 /data
 
 COPY --chown=10001:10001 package.json ./
+COPY --chown=10001:10001 compiler-runtime/package.json compiler-runtime/package-lock.json ./compiler-runtime/
+RUN npm ci --omit=dev --prefix ./compiler-runtime --ignore-scripts --no-audit --no-fund \
+    && chown -R 10001:10001 /app/compiler-runtime
 COPY --chown=10001:10001 src ./src
 COPY --chown=10001:10001 assets ./assets
 COPY --chown=10001:10001 scripts ./scripts
