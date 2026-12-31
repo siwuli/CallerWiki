@@ -3,10 +3,16 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ConflictError, ForbiddenError, NotFoundError, CallerWikiError, ValidationError } from "./errors.ts";
 import { extractClaims, normalizeMarkdown, parseMarkdownSource } from "./frontmatter.ts";
-import { sha256Hex } from "./hash.ts";
+import { sha256Hex, stableStringify } from "./hash.ts";
 import { redactSensitiveValue } from "./redact.ts";
 import { MOCK_ENGINE, compileMock, itemContentHash, locatorFor } from "./mock-compiler.ts";
-import { Bm25Index, canAccess, documentFromPublicItem, matchesAppliesTo } from "./search.ts";
+import { canAccess, matchesAppliesTo } from "./search.ts";
+import {
+  HybridSearchEngine,
+  createHybridSearchEngine,
+  resolveRetrievalTopK
+} from "./retrieval.ts";
+import type { RetrievalCandidate, RetrievalRebuildReport } from "./retrieval.ts";
 import type {
   AppliesTo,
   AttachmentRef,
@@ -23,6 +29,7 @@ import type {
   PublicEvidence,
   PublicItem,
   RelatedResult,
+  SearchStatus,
   SearchOptions,
   SearchResponse,
   SourceFrontmatter,
@@ -106,6 +113,8 @@ export interface ContextPack {
   related: RelatedResult[];
   total: number;
   excludedStaleCount: number;
+  searchMode: "hybrid" | "bm25";
+  searchStatus: SearchStatus;
   warnings: string[];
 }
 
@@ -185,11 +194,16 @@ function normalizeAppliesToInput(input: unknown): AppliesTo | undefined {
 
 export class CallerWikiService {
   readonly adapter: StorageAdapter;
+  private readonly retrieval: HybridSearchEngine;
   private clock: Clock;
 
-  constructor(adapter: StorageAdapter, options: { clock?: Clock } = {}) {
+  constructor(
+    adapter: StorageAdapter,
+    options: { clock?: Clock; retrieval?: HybridSearchEngine } = {}
+  ) {
     this.adapter = adapter;
     this.clock = options.clock ?? (() => new Date());
+    this.retrieval = options.retrieval ?? createHybridSearchEngine(adapter, {});
   }
 
   private now(): string {
@@ -1171,6 +1185,7 @@ export class CallerWikiService {
         null
       );
       await this.adapter.putRecord("items", newItem.itemId, newItem, currentItemRecord?.revision ?? null);
+      await this.retrieval.invalidateItem(newItem.itemId);
       await this.adapter.putRecord<Candidate>(
         "candidates",
         candidate.id,
@@ -1264,6 +1279,7 @@ export class CallerWikiService {
         null
       );
       await this.adapter.putRecord("items", itemId, withdrawn, itemRecord.revision);
+      await this.retrieval.invalidateItem(itemId);
       await this.audit(principal.id, "item.withdraw", { itemId, version, reason: reason.trim() });
       return withdrawn;
     });
@@ -1342,14 +1358,13 @@ export class CallerWikiService {
     };
   }
 
-  async searchKnowledge(principal: Principal, query: string, options: SearchOptions = {}): Promise<SearchResponse> {
-    if (typeof query !== "string") {
-      throw new ValidationError("query 必须为字符串");
-    }
-    const appliesTo = normalizeAppliesToInput(options.appliesTo);
-    const includeStale = options.includeStale === true;
+  private async collectRetrievalCandidates(
+    principal: Principal,
+    appliesTo: AppliesTo | undefined,
+    includeStale: boolean
+  ): Promise<{ candidates: RetrievalCandidate[]; excludedStaleCount: number }> {
     const items = await this.listCurrentItems();
-    const candidates: PublicItem[] = [];
+    const candidates: RetrievalCandidate[] = [];
     let excludedStaleCount = 0;
     for (const item of items) {
       if (item.status !== "published" || !matchesAppliesTo(item.appliesTo, appliesTo)) {
@@ -1360,30 +1375,176 @@ export class CallerWikiService {
         continue;
       }
       const publicItem = this.toPublicItem(item, evaluation.freshness, evaluation.evidence);
-      if (evaluation.freshness !== "fresh" && !includeStale) {
-        excludedStaleCount += 1;
+      if (evaluation.freshness !== "fresh") {
+        // A stale/source-missing item is never a vector-egress candidate. Drop
+        // cached vectors for it as soon as an authorized reader observes it,
+        // and only include it in BM25 when the caller explicitly opted in.
+        await this.retrieval.invalidateItem(item.itemId);
+        if (!includeStale) {
+          excludedStaleCount += 1;
+          continue;
+        }
+        candidates.push({ item: publicItem, fresh: false });
         continue;
       }
-      candidates.push(publicItem);
+      candidates.push({ item: publicItem, fresh: true });
     }
-    let ordered: PublicItem[];
-    if (query.trim() === "") {
-      ordered = candidates.slice().sort((left, right) => left.itemId.localeCompare(right.itemId));
-    } else {
-      const index = new Bm25Index(candidates.map(documentFromPublicItem));
-      const byId = new Map(candidates.map((item) => [item.itemId, item]));
-      ordered = index
-        .search(query, { gate: true })
-        .map((match) => byId.get(match.itemId))
-        .filter((item): item is PublicItem => item !== undefined);
+    return { candidates, excludedStaleCount };
+  }
+
+  private async revalidateRetrievedItems(
+    principal: Principal,
+    results: PublicItem[],
+    appliesTo: AppliesTo | undefined,
+    includeStale: boolean
+  ): Promise<{ results: PublicItem[]; changed: boolean }> {
+    const revalidated: PublicItem[] = [];
+    const changedItemIds = new Set<string>();
+    let changed = false;
+    for (const item of results) {
+      const record = await this.adapter.getRecord<KnowledgeItem>("items", item.itemId);
+      if (!record) {
+        changed = true;
+        changedItemIds.add(item.itemId);
+        continue;
+      }
+      const current = record.value;
+      if (
+        current.status !== "published" ||
+        !canAccess(current.access, principal.scopes) ||
+        !matchesAppliesTo(current.appliesTo, appliesTo)
+      ) {
+        changed = true;
+        changedItemIds.add(item.itemId);
+        continue;
+      }
+      const originalShape = stableStringify({
+        key: item.key,
+        kind: item.kind,
+        title: item.title,
+        statement: item.statement,
+        appliesTo: item.appliesTo,
+        version: item.currentVersion,
+        fromKey: item.fromKey ?? null,
+        toKey: item.toKey ?? null
+      });
+      const currentShape = stableStringify({
+        key: current.key,
+        kind: current.kind,
+        title: current.title,
+        statement: current.statement,
+        appliesTo: current.appliesTo,
+        version: current.version,
+        fromKey: current.fromKey ?? null,
+        toKey: current.toKey ?? null
+      });
+      if (originalShape !== currentShape) {
+        changed = true;
+        changedItemIds.add(item.itemId);
+        continue;
+      }
+      const evaluation = await this.evaluatePublishedItem(principal, current);
+      if (!evaluation.readable) {
+        changed = true;
+        changedItemIds.add(item.itemId);
+        continue;
+      }
+      if (evaluation.freshness !== "fresh" && !includeStale) {
+        changed = true;
+        changedItemIds.add(item.itemId);
+        continue;
+      }
+      revalidated.push(this.toPublicItem(current, evaluation.freshness, evaluation.evidence));
     }
-    return {
-      query,
-      principal: principal.id,
-      results: ordered,
-      total: ordered.length,
-      excludedStaleCount
-    };
+    for (const itemId of changedItemIds) {
+      // Scope/freshness can change without an item version bump during an async
+      // embedding call. Drop any vector cached for the raced item before the
+      // service reruns against live candidates.
+      await this.retrieval.invalidateItem(itemId);
+    }
+    return { results: revalidated, changed };
+  }
+
+  async searchKnowledge(principal: Principal, query: string, options: SearchOptions = {}): Promise<SearchResponse> {
+    if (typeof query !== "string") {
+      throw new ValidationError("query 必须为字符串");
+    }
+    const appliesTo = normalizeAppliesToInput(options.appliesTo);
+    const includeStale = options.includeStale === true;
+    let topK: number | undefined;
+    if (options.topK !== undefined) {
+      try {
+        topK = resolveRetrievalTopK(options.topK, 20);
+      } catch {
+        throw new ValidationError("topK 必须是 1-100 的整数");
+      }
+    }
+    const searchMode = options.searchMode;
+    if (
+      searchMode !== undefined &&
+      searchMode !== "auto" &&
+      searchMode !== "hybrid" &&
+      searchMode !== "bm25"
+    ) {
+      throw new ValidationError("searchMode 只允许 auto、hybrid 或 bm25");
+    }
+
+    // Up to two passes: the first pass may embed asynchronously; every result
+    // is then checked against current item version/scope/appliesTo/freshness.
+    // If anything changed, rebuild the candidate list from live state and
+    // search once more, never returning the raced version.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const collected = await this.collectRetrievalCandidates(principal, appliesTo, includeStale);
+      const outcome = await this.retrieval.search(collected.candidates, query, {
+        topK,
+        searchMode
+      });
+      const rechecked = await this.revalidateRetrievedItems(
+        principal,
+        outcome.results,
+        appliesTo,
+        includeStale
+      );
+      if (!rechecked.changed || attempt === 1) {
+        outcome.searchStatus.attempts = attempt + 1;
+        outcome.searchStatus.revisionRechecked = true;
+        if (rechecked.changed) {
+          const dropped = outcome.results.length - rechecked.results.length;
+          outcome.searchStatus.warnings.push(`post_embedding_revalidation_dropped:${dropped}`);
+        }
+        return {
+          query,
+          principal: principal.id,
+          results: rechecked.results,
+          total: rechecked.results.length,
+          excludedStaleCount: collected.excludedStaleCount,
+          searchMode: outcome.searchMode,
+          searchStatus: outcome.searchStatus
+        };
+      }
+    }
+    // The loop above either returns or reruns once; this is unreachable.
+    throw new CallerWikiError("RETRIEVAL_RETRY_UNAVAILABLE", "检索重试失败", 503);
+  }
+
+  async getRetrievalStatus(principal: Principal, options: SearchOptions = {}): Promise<SearchStatus> {
+    const appliesTo = normalizeAppliesToInput(options.appliesTo);
+    if (
+      options.searchMode !== undefined &&
+      options.searchMode !== "auto" &&
+      options.searchMode !== "hybrid" &&
+      options.searchMode !== "bm25"
+    ) {
+      throw new ValidationError("searchMode 只允许 auto、hybrid 或 bm25");
+    }
+    const collected = await this.collectRetrievalCandidates(principal, appliesTo, false);
+    return this.retrieval.status(collected.candidates, { searchMode: options.searchMode });
+  }
+
+  async rebuildRetrieval(principal: Principal, options: SearchOptions = {}): Promise<RetrievalRebuildReport> {
+    const appliesTo = normalizeAppliesToInput(options.appliesTo);
+    const collected = await this.collectRetrievalCandidates(principal, appliesTo, false);
+    return this.retrieval.rebuild(collected.candidates);
   }
 
   async getContextPack(
@@ -1415,6 +1576,12 @@ export class CallerWikiService {
     if (search.excludedStaleCount > 0) {
       warnings.push(`excluded ${search.excludedStaleCount} stale/source-missing item(s)`);
     }
+    if (search.searchStatus.fallbackReason) {
+      warnings.push(`retrieval ${search.searchMode}: ${search.searchStatus.fallbackReason}`);
+    }
+    for (const warning of search.searchStatus.warnings) {
+      warnings.push(`retrieval warning: ${warning}`);
+    }
     return {
       query,
       generatedAt: this.now(),
@@ -1424,6 +1591,8 @@ export class CallerWikiService {
       related,
       total: results.length,
       excludedStaleCount: search.excludedStaleCount,
+      searchMode: search.searchMode,
+      searchStatus: search.searchStatus,
       warnings
     };
   }

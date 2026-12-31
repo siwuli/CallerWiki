@@ -1252,12 +1252,17 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     }
     if (segments[1] === "search" && method === "GET" && segments.length === 2) {
       requireCapability(context, "knowledge:read");
+      const rawTopK = url.searchParams.get("topK");
+      const topK = rawTopK === null ? undefined : Number(rawTopK);
+      const searchMode = url.searchParams.get("searchMode") ?? undefined;
       sendJson(
         response,
         200,
         await service.searchKnowledge(context.principal, url.searchParams.get("q") ?? "", {
           appliesTo: parseAppliesTo(url),
-          includeStale: url.searchParams.get("includeStale") === "true"
+          includeStale: url.searchParams.get("includeStale") === "true",
+          ...(topK !== undefined ? { topK } : {}),
+          ...(searchMode !== undefined ? { searchMode: searchMode as "auto" | "hybrid" | "bm25" } : {})
         })
       );
       return;
@@ -1265,6 +1270,9 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     if (segments[1] === "context-pack" && method === "GET" && segments.length === 2) {
       requireCapability(context, "knowledge:read");
       const rawLimit = Number(url.searchParams.get("maxItems") ?? "6");
+      const rawTopK = url.searchParams.get("topK");
+      const topK = rawTopK === null ? undefined : Number(rawTopK);
+      const searchMode = url.searchParams.get("searchMode") ?? undefined;
       sendJson(
         response,
         200,
@@ -1273,7 +1281,9 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
           url.searchParams.get("q") ?? "",
           {
             appliesTo: parseAppliesTo(url),
-            includeStale: url.searchParams.get("includeStale") === "true"
+            includeStale: url.searchParams.get("includeStale") === "true",
+            ...(topK !== undefined ? { topK } : {}),
+            ...(searchMode !== undefined ? { searchMode: searchMode as "auto" | "hybrid" | "bm25" } : {})
           },
           Number.isFinite(rawLimit) ? rawLimit : 6
         )

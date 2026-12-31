@@ -14,12 +14,13 @@ import { redactSensitiveText, redactSensitiveValue } from "./redact.ts";
 import { FnsClient, fnsConfigFromEnv, validateFnsConfig } from "./fns-client.ts";
 import { FnsFixture } from "./fns-fixture.ts";
 import { FnsSyncCoordinator } from "./fns-sync.ts";
+import { createHybridSearchEngine } from "./retrieval.ts";
 import {
   AtomicCompileCoordinator,
   AtomicStrataCompiler,
   loadAtomicCompilerConfig
 } from "./atomic-compiler.ts";
-import type { AppliesTo, CandidateStatus, Principal } from "./types.ts";
+import type { AppliesTo, CandidateStatus, Principal, SearchRequestMode } from "./types.ts";
 
 export interface CliIo {
   stdout: { write(text: string): unknown };
@@ -35,7 +36,9 @@ const USAGE = `CallerWiki Wiki P1 CLI（零运行时依赖，Node.js 24+）
   node src/server.ts approve --data <dir> --principal <demo-id> --id <candidate-id> [--reason <text>]
   node src/server.ts reject --data <dir> --principal <demo-id> --id <candidate-id> [--reason <text>]
   node src/server.ts withdraw --data <dir> --principal <demo-id> --item <item-id> --reason <text>
-  node src/server.ts search --data <dir> --principal <demo-id> --query <text> [--appliesTo product=aurora,region=north] [--include-stale]
+  node src/server.ts search --data <dir> --principal <demo-id> --query <text> [--appliesTo product=aurora,region=north] [--include-stale] [--top-k 20] [--search-mode auto|hybrid|bm25]
+  node src/server.ts retrieval-status --data <dir> --principal <demo-id> [--appliesTo ...]
+  node src/server.ts retrieval-rebuild --data <dir> --principal <demo-id> [--appliesTo ...]
   node src/server.ts get --data <dir> --principal <demo-id> --item <item-id>
   node src/server.ts related --data <dir> --principal <demo-id> --item <item-id> [--appliesTo ...] [--include-stale]
   node src/server.ts locator --data <dir> --principal <demo-id> --locator <callerwiki://source/...>
@@ -134,11 +137,36 @@ function requirePrincipal(flags: Map<string, string>): Principal {
   return principal;
 }
 
-async function openService(dataDir: string): Promise<CallerWikiService> {
+async function openService(
+  dataDir: string,
+  env: Record<string, string | undefined> = {}
+): Promise<CallerWikiService> {
   const adapter = new FileStorageAdapter(dataDir);
-  const service = new CallerWikiService(adapter);
+  const retrieval = createHybridSearchEngine(adapter, env);
+  const service = new CallerWikiService(adapter, { retrieval });
   await service.init();
   return service;
+}
+
+function parseSearchMode(value: string | undefined): SearchRequestMode | undefined {
+  if (value === undefined || value.trim() === "") {
+    return undefined;
+  }
+  if (value === "auto" || value === "hybrid" || value === "bm25") {
+    return value;
+  }
+  throw new ValidationError("--search-mode 只允许 auto、hybrid 或 bm25");
+}
+
+function parseTopKFlag(value: string | undefined): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed)) {
+    throw new ValidationError("--top-k 必须是整数");
+  }
+  return parsed;
 }
 
 function csvFlag(value: string | undefined): string[] {
@@ -372,16 +400,42 @@ export async function runCli(
       return 0;
     }
     if (command === "search") {
-      const service = await openService(requireFlag(flags, "data"));
+      const service = await openService(requireFlag(flags, "data"), env);
       const principal = requirePrincipal(flags);
+      const topK = parseTopKFlag(flags.get("top-k"));
+      const searchMode = parseSearchMode(flags.get("search-mode"));
       printJson(
         io,
         await service.searchKnowledge(principal, flags.get("query") ?? "", {
           appliesTo: parseAppliesTo(flags.get("appliesTo")),
-          includeStale: booleans.has("--include-stale")
+          includeStale: booleans.has("--include-stale"),
+          ...(topK !== undefined ? { topK } : {}),
+          ...(searchMode !== undefined ? { searchMode } : {})
         })
       );
       return 0;
+    }
+    if (command === "retrieval-status") {
+      const service = await openService(requireFlag(flags, "data"), env);
+      const principal = requirePrincipal(flags);
+      const searchMode = parseSearchMode(flags.get("search-mode"));
+      printJson(
+        io,
+        await service.getRetrievalStatus(principal, {
+          appliesTo: parseAppliesTo(flags.get("appliesTo")),
+          ...(searchMode !== undefined ? { searchMode } : {})
+        })
+      );
+      return 0;
+    }
+    if (command === "retrieval-rebuild") {
+      const service = await openService(requireFlag(flags, "data"), env);
+      const principal = requirePrincipal(flags);
+      const report = await service.rebuildRetrieval(principal, {
+        appliesTo: parseAppliesTo(flags.get("appliesTo"))
+      });
+      printJson(io, report);
+      return report.rebuilt ? 0 : 1;
     }
     if (command === "get") {
       const service = await openService(requireFlag(flags, "data"));
@@ -408,7 +462,7 @@ export async function runCli(
       return 0;
     }
     if (command === "serve") {
-      const service = await openService(requireFlag(flags, "data"));
+      const service = await openService(requireFlag(flags, "data"), env);
       const mode = flags.get("mode") ?? "production";
       const host = flags.get("host") ?? "127.0.0.1";
       const port = Number(flags.get("port") ?? "8787");
@@ -499,7 +553,7 @@ export async function runCli(
       return 0;
     }
     if (command === "mcp") {
-      const service = await openService(requireFlag(flags, "data"));
+      const service = await openService(requireFlag(flags, "data"), env);
       const p1 = booleans.has("--p1");
       const tokenEnv = flags.get("token-env");
       if (tokenEnv) {

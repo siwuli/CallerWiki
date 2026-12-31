@@ -233,12 +233,17 @@ export function createHttpServer(service: CallerWikiService): http.Server {
       }
       if (segments[1] === "search" && method === "GET" && segments.length === 2) {
         const query = url.searchParams.get("q") ?? "";
+        const rawTopK = url.searchParams.get("topK");
+        const topK = rawTopK === null ? undefined : Number(rawTopK);
+        const searchMode = url.searchParams.get("searchMode") ?? undefined;
         sendJson(
           response,
           200,
           await service.searchKnowledge(principal, query, {
             appliesTo: parseAppliesTo(url),
-            includeStale: url.searchParams.get("includeStale") === "true"
+            includeStale: url.searchParams.get("includeStale") === "true",
+            ...(topK !== undefined ? { topK } : {}),
+            ...(searchMode !== undefined ? { searchMode: searchMode as "auto" | "hybrid" | "bm25" } : {})
           })
         );
         return;

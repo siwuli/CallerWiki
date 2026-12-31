@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "metric": "cosine similarity",
+  "description": "Synthetic threshold calibration fixture. These are hand-authored cosine scores for paraphrase positives and hard-negative distractors, not real provider outputs and not a claim about any model's production distribution. It is intentionally offline and contains no private data or credentials.",
+  "recommendedThreshold": 0.6,
+  "positiveExamples": [
+    { "id": "p-gateway-port", "cosine": 0.94 },
+    { "id": "p-backup-window", "cosine": 0.91 },
+    { "id": "p-oncall-handover", "cosine": 0.88 },
+    { "id": "p-release-rollback", "cosine": 0.84 },
+    { "id": "p-ledger-retention", "cosine": 0.8 },
+    { "id": "p-certificate-rotation", "cosine": 0.77 }
+  ],
+  "negativeExamples": [
+    { "id": "n-shared-gateway-word", "cosine": 0.43 },
+    { "id": "n-same-team-name", "cosine": 0.41 },
+    { "id": "n-similar-backup-word", "cosine": 0.39 },
+    { "id": "n-same-product-name", "cosine": 0.38 },
+    { "id": "n-same-region", "cosine": 0.35 },
+    { "id": "n-same-owner", "cosine": 0.33 },
+    { "id": "n-process-neighbor", "cosine": 0.3 },
+    { "id": "n-unrelated-meeting", "cosine": 0.27 },
+    { "id": "n-unrelated-monitor", "cosine": 0.26 },
+    { "id": "n-unrelated-ledger", "cosine": 0.24 },
+    { "id": "n-unrelated-lab", "cosine": 0.21 },
+    { "id": "n-unrelated-backup", "cosine": 0.18 },
+    { "id": "n-unrelated-release", "cosine": 0.15 },
+    { "id": "n-unrelated-certificate", "cosine": 0.12 },
+    { "id": "n-unrelated-oncall", "cosine": 0.09 },
+    { "id": "n-unrelated-window", "cosine": 0.06 }
+  ]
+}

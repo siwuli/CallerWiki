@@ -210,9 +210,75 @@ export interface WithdrawnTombstone {
   withdrawalReason: string | null;
 }
 
+export type SearchMode = "hybrid" | "bm25";
+export type SearchRequestMode = "auto" | "hybrid" | "bm25";
+export type QueryEmbeddingState =
+  | "not_requested"
+  | "used"
+  | "blocked_secret_like"
+  | "blocked_too_large"
+  | "blocked_by_permission"
+  | "not_configured"
+  | "failed";
+export type RetrievalIndexState =
+  | "not_configured"
+  | "egress_disabled"
+  | "permission_denied"
+  | "not_built"
+  | "unavailable"
+  | "partial"
+  | "ready";
+
+export interface SearchIndexCoverage {
+  corpusSize: number;
+  vectorCandidates: number;
+  indexed: number;
+  coverageRatio: number;
+  complete: boolean;
+  skippedSecretLike: number;
+  skippedOversize: number;
+  staleExcludedFromVector: number;
+  cacheHits: number;
+  newlyEmbedded: number;
+}
+
+export interface SearchVectorStatus {
+  configured: boolean;
+  enabled: boolean;
+  used: boolean;
+  provider: string | null;
+  model: string | null;
+  dimensions: number | null;
+  indexFingerprint: string | null;
+  vectorOnlyThreshold: number;
+  topK: number;
+  rrfK: number;
+  queryEmbedding: QueryEmbeddingState;
+  queryCacheHit: boolean;
+  vectorOnlyCandidateCount: number;
+  indexCoverage: SearchIndexCoverage;
+}
+
+export interface SearchStatus {
+  searchMode: SearchMode;
+  requestedMode: SearchRequestMode;
+  hybridActive: boolean;
+  fallbackReason: string | null;
+  fallbackReasons: string[];
+  indexState: RetrievalIndexState;
+  bm25CorpusSize: number;
+  fusion: "rrf" | "none";
+  revisionRechecked: boolean;
+  attempts: number;
+  warnings: string[];
+  vector: SearchVectorStatus;
+}
+
 export interface SearchOptions {
   appliesTo?: AppliesTo;
   includeStale?: boolean;
+  topK?: number;
+  searchMode?: SearchRequestMode;
 }
 
 export interface SearchResponse {
@@ -221,6 +287,8 @@ export interface SearchResponse {
   results: PublicItem[];
   total: number;
   excludedStaleCount: number;
+  searchMode: SearchMode;
+  searchStatus: SearchStatus;
 }
 
 export interface RelatedResult {

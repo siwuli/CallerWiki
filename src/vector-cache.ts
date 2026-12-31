@@ -117,10 +117,20 @@ export function readVectorCacheKeyFile(file: string): Buffer {
 
 export function createVectorCacheKeyFile(file: string): Buffer {
   const resolved = path.resolve(file);
-  const parent = path.dirname(resolved);
   try {
+    fs.lstatSync(resolved);
+    return readVectorCacheKeyFile(resolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+  const parent = path.dirname(resolved);
+  let parentExisted = false;
+  try {
+    parentExisted = fs.existsSync(parent);
     fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
-    if (process.platform !== "win32") {
+    if (process.platform !== "win32" && !parentExisted) {
       fs.chmodSync(parent, 0o700);
     }
     const key = crypto.randomBytes(32);
@@ -310,6 +320,39 @@ export class VectorCache {
         if (
           record.key.startsWith(prefix) &&
           record.key !== keepRecordKey &&
+          (await this.adapter.deleteRecord(COLLECTION, record.key))
+        ) {
+          removed += 1;
+        }
+      }
+      return removed;
+    });
+  }
+
+  /**
+   * One-pass invalidation for a set of current items. For every keyed item,
+   * records whose key is not in its current keep set (old version, old content
+   * hash, old provider/model/dim/config fingerprint) are removed. Items absent
+   * from the map are left alone so a principal-specific search never purges
+   * vectors belonging to another authorization scope.
+   */
+  async pruneForItems(keepByItem: ReadonlyMap<string, ReadonlySet<string>>): Promise<number> {
+    if (keepByItem.size === 0) {
+      return 0;
+    }
+    return this.adapter.withLock("retrieval-vector-cache", async () => {
+      const records = await this.adapter.listRecords<EncryptedVectorRecord>(COLLECTION);
+      let removed = 0;
+      for (const record of records) {
+        const separator = record.key.indexOf("@v");
+        if (separator <= 0) {
+          continue;
+        }
+        const itemId = record.key.slice(0, separator);
+        const keep = keepByItem.get(itemId);
+        if (
+          keep !== undefined &&
+          !keep.has(record.key) &&
           (await this.adapter.deleteRecord(COLLECTION, record.key))
         ) {
           removed += 1;

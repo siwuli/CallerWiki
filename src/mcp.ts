@@ -25,6 +25,12 @@ const TOOL_DEFINITIONS = [
       required: ["query"],
       properties: {
         query: { type: "string", description: "自然语言或关键词查询；中文按两字词/二元组匹配" },
+        topK: { type: "integer", minimum: 1, maximum: 100, description: "返回条数上限；默认由 CALLERWIKI_SEARCH_TOP_K 决定" },
+        searchMode: {
+          type: "string",
+          enum: ["auto", "hybrid", "bm25"],
+          description: "auto 在嵌入配置与授权齐全时使用混合检索；bm25 仅本地词法检索；不可用或失败时响应明确标注回退"
+        },
         appliesTo: {
           type: "object",
           additionalProperties: { type: "string" },
@@ -86,7 +92,8 @@ const P1_TOOL_DEFINITIONS = [
           additionalProperties: { type: "string" }
         },
         includeStale: { type: "boolean" },
-        maxItems: { type: "integer", minimum: 1, maximum: 20 }
+        maxItems: { type: "integer", minimum: 1, maximum: 20 },
+        searchMode: { type: "string", enum: ["auto", "hybrid", "bm25"] }
       }
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
@@ -272,7 +279,11 @@ export function createMcpHandler(
           }
           result = await service.searchKnowledge(principal, args.query, {
             appliesTo: args.appliesTo as Record<string, string> | undefined,
-            includeStale: args.includeStale === true
+            includeStale: args.includeStale === true,
+            ...(typeof args.topK === "number" ? { topK: args.topK } : {}),
+            ...(typeof args.searchMode === "string"
+              ? { searchMode: args.searchMode as "auto" | "hybrid" | "bm25" }
+              : {})
           });
         } else if (toolName === "get_item") {
           if (typeof args.itemId !== "string") {
@@ -296,7 +307,10 @@ export function createMcpHandler(
             args.query,
             {
               appliesTo: args.appliesTo as Record<string, string> | undefined,
-              includeStale: args.includeStale === true
+              includeStale: args.includeStale === true,
+              ...(typeof args.searchMode === "string"
+                ? { searchMode: args.searchMode as "auto" | "hybrid" | "bm25" }
+                : {})
             },
             typeof args.maxItems === "number" ? args.maxItems : 6
           );
