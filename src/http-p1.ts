@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import {
   AUTH_CAPABILITIES,
   AuthService,
+  MFA_COOKIE,
   SESSION_COOKIE,
   type AuthCapability,
   type AuthContext
@@ -231,6 +232,7 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
   }
   const secureCookies = publicOrigin ? true : options.secureCookies === true;
   const sessionCookieName = secureCookieName(secureCookies, SESSION_COOKIE);
+  const mfaCookieName = secureCookieName(secureCookies, MFA_COOKIE);
   const requestLimiter = new AttemptLimiter({ maxEntries: 20_000, clearOnSuccess: false });
 
   const securityHeaders = (contentType: string): Record<string, string> => {
@@ -255,7 +257,12 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     return headers;
   };
 
-  const sendJson = (response: http.ServerResponse, status: number, payload: unknown, extra: Record<string, string> = {}): void => {
+  const sendJson = (
+    response: http.ServerResponse,
+    status: number,
+    payload: unknown,
+    extra: Record<string, string | string[]> = {}
+  ): void => {
     const body = JSON.stringify(payload, null, 2);
     response.writeHead(status, {
       ...securityHeaders("application/json; charset=utf-8"),
@@ -511,7 +518,6 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
   };
 
   const handle = async (request: http.IncomingMessage, response: http.ServerResponse): Promise<void> => {
-    assertSafeRequestFraming(request, MAX_BODY_BYTES);
     if ((request.url ?? "/").length > MAX_URL_LENGTH) {
       throw new CallerWikiError("URL_TOO_LONG", "请求 URL 超过 2048 字符限制", 414);
     }
@@ -531,6 +537,7 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       });
       return;
     }
+    assertSafeRequestFraming(request, MAX_BODY_BYTES);
 
     if (method === "GET" && url.pathname === "/") {
       sendHtml(response, 200, renderAppShell(mode));
@@ -672,6 +679,18 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
         body.password,
         resolveClientAddress(request, trustedProxies)
       );
+      if (result.mfaRequired) {
+        const mfaCookie = `${mfaCookieName}=${result.challengeToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${result.expiresInSeconds}; Priority=High${
+          secureCookies ? "; Secure" : ""
+        }`;
+        sendJson(
+          response,
+          200,
+          { mode, mfaRequired: true, expiresInSeconds: result.expiresInSeconds },
+          { "set-cookie": mfaCookie }
+        );
+        return;
+      }
       const cookie = `${sessionCookieName}=${result.sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${result.maxAgeSeconds}; Priority=High${
         secureCookies ? "; Secure" : ""
       }`;
@@ -686,12 +705,135 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       );
       return;
     }
+    if (method === "POST" && url.pathname === "/api/auth/mfa/verify") {
+      if (mode === "demo") {
+        throw new CallerWikiError("DEMO_MODE_ONLY", "演示模式不使用本地登录或 MFA", 400);
+      }
+      enforceRequestOrigin(request, {
+        canonicalOrigin: canonicalOriginForRequest(request, publicOrigin),
+        allowedOrigins,
+        requireOrigin: true
+      });
+      const body = await readJsonBody(request);
+      const hasCode = typeof body.code === "string" && body.code.length > 0;
+      const hasRecovery = typeof body.recoveryCode === "string" && body.recoveryCode.length > 0;
+      if (hasCode === hasRecovery) {
+        throw new ValidationError("MFA 验证需要且只能提供 code 或 recoveryCode 之一");
+      }
+      const challengeToken = readCookieValue(request.headers.cookie, mfaCookieName);
+      if (!challengeToken) {
+        throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
+      }
+      const result = await auth!.verifyMfaChallenge(
+        challengeToken,
+        hasRecovery
+          ? { recoveryCode: body.recoveryCode as string }
+          : { code: body.code as string },
+        resolveClientAddress(request, trustedProxies)
+      );
+      const sessionCookie = `${sessionCookieName}=${result.sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${result.maxAgeSeconds}; Priority=High${
+        secureCookies ? "; Secure" : ""
+      }`;
+      const clearMfaCookie = `${mfaCookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Priority=High${
+        secureCookies ? "; Secure" : ""
+      }`;
+      sendJson(
+        response,
+        200,
+        { mode, ...publicContext(result.context) },
+        { "set-cookie": [sessionCookie, clearMfaCookie] }
+      );
+      return;
+    }
 
     if (segments[0] !== "api") {
       throw new NotFoundError("页面不存在");
     }
     const context = await authenticate(request);
     enforceMutation(request, context);
+
+    if (segments[1] === "auth" && segments[2] === "mfa") {
+      if (mode === "demo") {
+        throw new ForbiddenError("演示模式不提供真实 MFA");
+      }
+      if (method === "GET" && segments.length === 4 && segments[3] === "status") {
+        sendJson(response, 200, await auth!.getMfaStatus(context));
+        return;
+      }
+      if (method === "POST" && segments.length === 5 && segments[3] === "totp" && segments[4] === "begin") {
+        const body = await readJsonBody(request);
+        if (typeof body.password !== "string") {
+          throw new ValidationError("开始 TOTP 注册需要当前 password 字符串");
+        }
+        sendJson(
+          response,
+          200,
+          await auth!.beginTotpEnrollment(
+            context,
+            body.password,
+            resolveClientAddress(request, trustedProxies)
+          )
+        );
+        return;
+      }
+      if (method === "POST" && segments.length === 5 && segments[3] === "totp" && segments[4] === "confirm") {
+        const body = await readJsonBody(request);
+        if (typeof body.code !== "string") {
+          throw new ValidationError("确认 TOTP 注册需要 code 字符串");
+        }
+        sendJson(
+          response,
+          200,
+          await auth!.confirmTotpEnrollment(
+            context,
+            body.code,
+            resolveClientAddress(request, trustedProxies)
+          )
+        );
+        return;
+      }
+      if (method === "POST" && segments.length === 4 && segments[3] === "disable") {
+        const body = await readJsonBody(request);
+        if (typeof body.password !== "string") {
+          throw new ValidationError("停用 MFA 需要当前 password 字符串");
+        }
+        sendJson(
+          response,
+          200,
+          await auth!.disableMfa(
+            context,
+            {
+              password: body.password,
+              code: typeof body.code === "string" ? body.code : undefined,
+              recoveryCode: typeof body.recoveryCode === "string" ? body.recoveryCode : undefined
+            },
+            resolveClientAddress(request, trustedProxies)
+          )
+        );
+        return;
+      }
+      if (
+        method === "POST" &&
+        segments.length === 5 &&
+        segments[3] === "recovery" &&
+        segments[4] === "regenerate"
+      ) {
+        const body = await readJsonBody(request);
+        if (typeof body.password !== "string" || typeof body.code !== "string") {
+          throw new ValidationError("重新生成恢复码需要 password 与 code 字符串");
+        }
+        sendJson(
+          response,
+          200,
+          await auth!.regenerateRecoveryCodes(
+            context,
+            { password: body.password, code: body.code },
+            resolveClientAddress(request, trustedProxies)
+          )
+        );
+        return;
+      }
+    }
 
     if (method === "POST" && url.pathname === "/api/auth/logout") {
       requireCapability(context, "knowledge:read");

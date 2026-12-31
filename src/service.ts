@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { ConflictError, ForbiddenError, NotFoundError, CallerWikiError, ValidationError } from "./errors.ts";
 import { extractClaims, normalizeMarkdown, parseMarkdownSource } from "./frontmatter.ts";
 import { sha256Hex } from "./hash.ts";
+import { redactSensitiveValue } from "./redact.ts";
 import { MOCK_ENGINE, compileMock, itemContentHash, locatorFor } from "./mock-compiler.ts";
 import { canAccess, evaluateSearchQuery, matchesAppliesTo } from "./search.ts";
 import type {
@@ -203,7 +204,7 @@ export class CallerWikiService {
     await this.adapter.putRecord(
       "audit",
       `audit-${randomUUID()}`,
-      { actorId, action, at: this.now(), details },
+      { actorId, action, at: this.now(), details: redactSensitiveValue(details) as Record<string, unknown> },
       null
     );
   }

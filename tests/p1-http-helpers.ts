@@ -1,6 +1,7 @@
 import http from "node:http";
-import { AuthService, SESSION_COOKIE } from "../src/auth.ts";
+import { AuthService, MFA_COOKIE, SESSION_COOKIE } from "../src/auth.ts";
 import { startP1HttpServer } from "../src/http-p1.ts";
+import type { MfaKeyMaterial } from "../src/mfa.ts";
 import { createFnsTestContext, type FnsTestContext } from "./p1-helpers.ts";
 
 export const TEST_OWNER_PASSWORD = "Synthetic-Owner-Password-2026!";
@@ -12,9 +13,13 @@ export interface P1TestContext extends FnsTestContext {
   closeServer: () => Promise<void>;
 }
 
-export async function createP1TestContext(options: { bootstrap?: boolean; password?: string } = {}): Promise<P1TestContext> {
+export async function createP1TestContext(options: {
+  bootstrap?: boolean;
+  password?: string;
+  mfaKey?: MfaKeyMaterial | null;
+} = {}): Promise<P1TestContext> {
   const ctx = await createFnsTestContext({ pageSize: 5 });
-  const auth = new AuthService(ctx.adapter, { clock: ctx.clock.clock });
+  const auth = new AuthService(ctx.adapter, { clock: ctx.clock.clock, mfaKey: options.mfaKey });
   if (options.bootstrap !== false) {
     await auth.bootstrapOwner({
       username: "owner",
@@ -42,6 +47,7 @@ export async function createP1TestContext(options: { bootstrap?: boolean; passwo
 export class P1HttpClient {
   readonly baseUrl: string;
   cookie = "";
+  mfaCookie = "";
   csrfToken = "";
 
   constructor(baseUrl: string) {
@@ -50,6 +56,14 @@ export class P1HttpClient {
 
   async login(username: string, password: string): Promise<any> {
     const result = await this.request("/api/auth/login", { method: "POST", body: { username, password } });
+    if (result.status === 200) {
+      this.csrfToken = result.json.csrfToken ?? "";
+    }
+    return result;
+  }
+
+  async verifyMfa(body: { code?: string; recoveryCode?: string }): Promise<any> {
+    const result = await this.request("/api/auth/mfa/verify", { method: "POST", body });
     if (result.status === 200) {
       this.csrfToken = result.json.csrfToken ?? "";
     }
@@ -68,7 +82,8 @@ export class P1HttpClient {
   ): Promise<{ status: number; json: any; text: string; headers: Headers }> {
     const method = options.method ?? "GET";
     const headers: Record<string, string> = { ...(options.headers ?? {}) };
-    if (this.cookie) headers.cookie = this.cookie;
+    const cookieParts = [this.cookie, this.mfaCookie].filter(Boolean);
+    if (cookieParts.length > 0) headers.cookie = cookieParts.join("; ");
     if (options.body !== undefined) headers["content-type"] = "application/json";
     if (method !== "GET" && options.csrf !== false && this.csrfToken) {
       headers["x-csrf-token"] = this.csrfToken;
@@ -81,13 +96,20 @@ export class P1HttpClient {
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body)
     });
-    const setCookie = response.headers.get("set-cookie");
-    if (setCookie) {
+    const setCookies =
+      typeof response.headers.getSetCookie === "function"
+        ? response.headers.getSetCookie()
+        : [response.headers.get("set-cookie") ?? ""];
+    for (const setCookie of setCookies) {
       const first = setCookie.split(";")[0] ?? "";
       if (first.startsWith(`${SESSION_COOKIE}=`)) {
         const value = first.slice(SESSION_COOKIE.length + 1);
         this.cookie = value ? first : "";
         if (!value) this.csrfToken = "";
+      }
+      if (first.startsWith(`${MFA_COOKIE}=`)) {
+        const value = first.slice(MFA_COOKIE.length + 1);
+        this.mfaCookie = value ? first : "";
       }
     }
     const text = await response.text();

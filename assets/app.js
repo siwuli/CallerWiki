@@ -262,6 +262,63 @@
           method: "POST",
           body: { username: $("#login-username").value, password: $("#login-password").value }
         });
+        if (data.mfaRequired) {
+          showMfaChallenge();
+          return;
+        }
+        await enterApp(data);
+      } catch (error) {
+        errorBox.hidden = false;
+        errorBox.textContent = error.message;
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  }
+
+  function mfaFactorBody(value) {
+    const raw = String(value ?? "").trim();
+    return /^\d{6}$/.test(raw) ? { code: raw } : { recoveryCode: raw };
+  }
+
+  function showMfaChallenge() {
+    document.title = "双因素验证 · CallerWiki Wiki";
+    app.innerHTML = `
+      <main class="login-shell">
+        <section class="login-intro">
+          <div>
+            <div class="login-caption"><span class="login-mark">私</span> CallerWiki · 私人知识站</div>
+            <h1>还差一步，<br />确认是你。</h1>
+            <p>该账户已启用 TOTP 双因素认证。密码校验通过后仍不会创建会话，必须再提交当前验证器验证码或一个尚未使用的恢复码。</p>
+          </div>
+          <div class="login-foot">
+            验证码每 30 秒更新一次，不能重复使用。<br />
+            恢复码独立于验证器，每个只能使用一次。
+          </div>
+        </section>
+        <section class="login-panel">
+          <h2>双因素验证</h2>
+          <p>输入 6 位 TOTP 验证码；如果验证器不可用，改填一个恢复码。</p>
+          <form id="mfa-login-form" novalidate>
+            <label class="field"><span>验证码或恢复码</span><input id="mfa-login-factor" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="6 位验证码 或 XXXX-XXXX-XXXX-XXXX" required /></label>
+            <div id="mfa-login-error" class="notice danger" role="alert" hidden></div>
+            <button class="button full-width" type="submit" id="mfa-login-submit">验证并登录</button>
+          </form>
+          <button class="button secondary full-width mt-6" type="button" id="mfa-login-back">返回密码登录</button>
+        </section>
+      </main>`;
+    $("#mfa-login-back").addEventListener("click", () => showLogin());
+    $("#mfa-login-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const submit = $("#mfa-login-submit");
+      const errorBox = $("#mfa-login-error");
+      submit.disabled = true;
+      errorBox.hidden = true;
+      try {
+        const data = await api("/api/auth/mfa/verify", {
+          method: "POST",
+          body: mfaFactorBody($("#mfa-login-factor").value)
+        });
         await enterApp(data);
       } catch (error) {
         errorBox.hidden = false;
@@ -1450,6 +1507,175 @@
     return accessScopeChoices().map((scope) => `<label><input type="checkbox" name="${name}" value="${escapeHtml(scope)}" ${selected.includes(scope) ? "checked" : ""} />${escapeHtml(scope)}</label>`).join("");
   }
 
+  function mfaSectionHtml() {
+    return `
+      <section class="section-block panel-box" id="mfa-section">
+        <h2>双因素认证（可选 TOTP）</h2>
+        <p class="hint">为本地浏览器登录增加 TOTP。密码通过后只会得到 5 分钟的一次性挑战，必须再提交当前验证码或恢复码才会创建会话；API token 不经过浏览器登录，不会被停用。TOTP 密钥与恢复码只在生成时显示一次，服务端仅保存加密 seed 与恢复码哈希。</p>
+        <div id="mfa-status" class="hint">正在读取 MFA 状态…</div>
+        <div id="mfa-message" class="notice danger" hidden></div>
+        <div id="mfa-begin-wrap" hidden>
+          <form id="mfa-begin-form" class="inline-form spaced-form">
+            <label class="field"><span>当前密码</span><input id="mfa-begin-password" type="password" autocomplete="current-password" required /></label>
+            <button type="submit" class="button small">生成 TOTP 密钥</button>
+          </form>
+        </div>
+        <div id="mfa-confirm-wrap" hidden>
+          <form id="mfa-confirm-form" class="inline-form spaced-form">
+            <label class="field"><span>确认 6 位验证码</span><input id="mfa-confirm-code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" required /></label>
+            <button type="submit" class="button small">确认并启用 MFA</button>
+          </form>
+        </div>
+        <div id="mfa-enabled-wrap" hidden>
+          <form id="mfa-regenerate-form" class="inline-form spaced-form">
+            <label class="field"><span>当前密码</span><input id="mfa-regenerate-password" type="password" autocomplete="current-password" required /></label>
+            <label class="field"><span>当前 6 位验证码</span><input id="mfa-regenerate-code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" required /></label>
+            <button type="submit" class="button small">重新生成恢复码</button>
+          </form>
+          <form id="mfa-disable-form" class="inline-form spaced-form">
+            <label class="field"><span>当前密码</span><input id="mfa-disable-password" type="password" autocomplete="current-password" required /></label>
+            <label class="field"><span>验证码或恢复码</span><input id="mfa-disable-factor" type="text" autocomplete="one-time-code" spellcheck="false" required /></label>
+            <button type="submit" class="button secondary small">停用 MFA</button>
+          </form>
+        </div>
+      </section>`;
+  }
+
+  function showRecoveryCodesModal(codes) {
+    openModal(
+      "MFA 恢复码（仅显示一次）",
+      `<div class="token-once">请立刻保存这些独立恢复码。每个恢复码只能使用一次；丢失验证器且没有恢复码时，只能由有服务器文件访问权的运维执行 <code>auth-mfa-reset</code>（仍需账户密码）。<pre class="code-snippet" id="mfa-recovery-codes">${escapeHtml(codes.join("\n"))}</pre></div>
+       <div class="modal-actions"><button type="button" class="button" id="mfa-recovery-copy">复制</button><button type="button" class="button secondary" data-close-modal>我已保存</button></div>`
+    );
+    $("#mfa-recovery-copy")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(codes.join("\n"));
+        toast("恢复码已复制。");
+      } catch {
+        toast("浏览器不允许自动复制，请手动选中复制。", "error");
+      }
+    });
+  }
+
+  async function renderMfaSettings(main) {
+    const section = $("#mfa-section", main);
+    if (!section) return;
+    const statusBox = $("#mfa-status", section);
+    const message = $("#mfa-message", section);
+    const beginWrap = $("#mfa-begin-wrap", section);
+    const confirmWrap = $("#mfa-confirm-wrap", section);
+    const enabledWrap = $("#mfa-enabled-wrap", section);
+    const showError = (error) => {
+      message.hidden = false;
+      message.textContent = error.message;
+    };
+    const clearError = () => {
+      message.hidden = true;
+      message.textContent = "";
+    };
+    if (!section.dataset.mfaBound) {
+      section.dataset.mfaBound = "1";
+      $("#mfa-begin-form", section).addEventListener("submit", async (event) => {
+        event.preventDefault();
+        clearError();
+        try {
+          const result = await api("/api/auth/mfa/totp/begin", {
+            method: "POST",
+            body: { password: $("#mfa-begin-password", section).value }
+          });
+          $("#mfa-begin-password", section).value = "";
+          openModal(
+            "TOTP 密钥（仅显示一次）",
+            `<div class="token-once">在验证器应用中添加以下密钥，或使用 otpauth URI。密钥只显示一次，不会保存到浏览器。生成后还必须输入当前 6 位验证码确认，MFA 才会启用。<span class="token-value" id="mfa-secret-value">${escapeHtml(result.secret)}</span><pre class="code-snippet">${escapeHtml(result.otpauthUri)}</pre></div>
+             <div class="modal-actions"><button type="button" class="button" id="mfa-secret-copy">复制密钥</button><button type="button" class="button secondary" data-close-modal>我已添加</button></div>`
+          );
+          $("#mfa-secret-copy")?.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(result.secret);
+              toast("TOTP 密钥已复制。");
+            } catch {
+              toast("浏览器不允许自动复制，请手动选中复制。", "error");
+            }
+          });
+          await renderMfaSettings(main);
+        } catch (error) {
+          showError(error);
+        }
+      });
+      $("#mfa-confirm-form", section).addEventListener("submit", async (event) => {
+        event.preventDefault();
+        clearError();
+        try {
+          const result = await api("/api/auth/mfa/totp/confirm", {
+            method: "POST",
+            body: { code: $("#mfa-confirm-code", section).value }
+          });
+          $("#mfa-confirm-code", section).value = "";
+          showRecoveryCodesModal(result.recoveryCodes);
+          toast("MFA 已启用；已有其它会话已撤销。", "success");
+          await renderMfaSettings(main);
+        } catch (error) {
+          showError(error);
+        }
+      });
+      $("#mfa-regenerate-form", section).addEventListener("submit", async (event) => {
+        event.preventDefault();
+        clearError();
+        try {
+          const result = await api("/api/auth/mfa/recovery/regenerate", {
+            method: "POST",
+            body: {
+              password: $("#mfa-regenerate-password", section).value,
+              code: $("#mfa-regenerate-code", section).value
+            }
+          });
+          $("#mfa-regenerate-password", section).value = "";
+          $("#mfa-regenerate-code", section).value = "";
+          showRecoveryCodesModal(result.recoveryCodes);
+          toast("旧恢复码已全部失效。", "success");
+          await renderMfaSettings(main);
+        } catch (error) {
+          showError(error);
+        }
+      });
+      $("#mfa-disable-form", section).addEventListener("submit", async (event) => {
+        event.preventDefault();
+        clearError();
+        try {
+          await api("/api/auth/mfa/disable", {
+            method: "POST",
+            body: {
+              password: $("#mfa-disable-password", section).value,
+              ...mfaFactorBody($("#mfa-disable-factor", section).value)
+            }
+          });
+          $("#mfa-disable-password", section).value = "";
+          $("#mfa-disable-factor", section).value = "";
+          toast("MFA 已停用；其它会话已撤销，下一次登录仅需密码。", "success");
+          await renderMfaSettings(main);
+        } catch (error) {
+          showError(error);
+        }
+      });
+    }
+    try {
+      const status = await api("/api/auth/mfa/status");
+      statusBox.textContent = status.enabled
+        ? `已启用 · 剩余恢复码 ${status.recoveryCodesRemaining} 个`
+        : status.pending
+          ? "已生成待确认密钥；请输入验证器当前 6 位验证码完成启用。"
+          : status.configured
+            ? "未启用（opt-in）"
+            : "服务端尚未配置 MFA 密钥；当前密码登录仍可用，但无法注册 TOTP。";
+      beginWrap.hidden = status.enabled || !status.configured;
+      confirmWrap.hidden = !status.pending || status.enabled;
+      enabledWrap.hidden = !status.enabled;
+    } catch (error) {
+      statusBox.textContent = "无法读取 MFA 状态。";
+      showError(error);
+    }
+  }
+
   async function renderSettings() {
     hideContext();
     state.currentDoc = null;
@@ -1458,8 +1684,13 @@
     updateNav();
     const main = $("#main");
     main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">owner</div><h1>账户与令牌</h1><p>本地 owner 管理人类账户与独立 API token。token 只在创建时返回一次，存储只保留不可逆哈希；公开注册不存在。</p></div></header><div class="loading-state">正在读取账户与 token…</div>`;
-    if (!hasCapability("owner:manage") || state.session?.kind !== "session") {
-      main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">权限边界</div><h1>账户与令牌</h1></div></header><div class="notice warn">只有本地登录的 owner 会话可以管理账户和 API token。只读 MCP token 不能进入这个页面或调用这些接口。</div>`;
+    const ownerSession = hasCapability("owner:manage") && state.session?.kind === "session";
+    if (!ownerSession) {
+      const canManageMfa = state.session?.kind === "session";
+      main.innerHTML = `<header class="page-heading"><div><div class="eyebrow">${canManageMfa ? "个人安全" : "权限边界"}</div><h1>${canManageMfa ? "安全设置" : "账户与令牌"}</h1></div></header>${canManageMfa ? "" : `<div class="notice warn">只有本地登录的 owner 会话可以管理账户和 API token。只读 MCP token 不能进入这个页面或调用这些接口。</div>`}${canManageMfa ? mfaSectionHtml() : ""}`;
+      if (canManageMfa) {
+        await renderMfaSettings(main);
+      }
       return;
     }
     try {
@@ -1494,6 +1725,7 @@
           </form>
           <div id="user-message" class="notice danger" hidden></div>
         </section>
+        ${mfaSectionHtml()}
         <section class="section-block panel-box"><h2>API token</h2>
           <p class="hint">独立 token 有显式 capabilities 与数据 scopes。默认只读 <code>knowledge:read</code>；需要作者、提案或独立审核时分别签发最小 token，不要把多种能力默认合并。每个 token 的撤销立即生效，撤销后下一次 MCP 请求即 401。</p>
           <div class="table-list">${tokens.length ? tokens.map((token) => `<div class="table-row"><div><strong>${escapeHtml(token.label)}</strong><small>${escapeHtml(token.capabilities.join(", "))} · ${escapeHtml(token.dataScopes.join(", ") || "无数据范围")} · ${token.revokedAt ? "已撤销" : "有效"}</small></div>${token.revokedAt ? `<span class="chip danger">revoked ${escapeHtml(formatDate(token.revokedAt))}</span>` : `<button type="button" class="button secondary small" data-revoke-token="${escapeHtml(token.id)}">撤销</button>`}</div>`).join("") : `<div class="hint">还没有独立 API token。</div>`}</div>
@@ -1587,6 +1819,7 @@
           toast(error.message, "error");
         }
       }));
+      await renderMfaSettings(main);
     } catch (error) {
       renderError(error, () => void renderSettings());
     }

@@ -9,6 +9,7 @@ import { getDemoPrincipal } from "./principals.ts";
 import { CallerWikiService } from "./service.ts";
 import { FileStorageAdapter } from "./storage.ts";
 import { AuthService, readBootstrapPassword } from "./auth.ts";
+import { loadMfaKeyFromEnv } from "./mfa.ts";
 import { redactSensitiveText, redactSensitiveValue } from "./redact.ts";
 import { FnsClient, fnsConfigFromEnv, validateFnsConfig } from "./fns-client.ts";
 import { FnsFixture } from "./fns-fixture.ts";
@@ -41,6 +42,7 @@ const USAGE = `CallerWiki Wiki P1 CLI（零运行时依赖，Node.js 24+）
   node src/server.ts fns-sync --data <dir>       # FNS URL/vault/token 只从环境/secret file 读取
   node src/server.ts auth-bootstrap --data <dir> --username owner --scopes team:alpha,team:beta
   node src/server.ts auth-token --data <dir> --username owner --label <text> [--capabilities ...] [--scopes ...]
+  node src/server.ts auth-mfa-reset --data <dir> --username owner
   node src/server.ts serve --data <dir> [--mode production|demo] [--host 127.0.0.1] [--port 8787]
   node src/server.ts preview --fixtures fixtures/demo-vault --data runtime/p1-preview [--port 8788] [--reset]
   node src/server.ts mcp --data <dir> --principal <demo-id> [--p1]
@@ -258,20 +260,51 @@ export async function runCli(
     }
     if (command === "auth-token") {
       const service = await openService(requireFlag(flags, "data"));
-      const auth = new AuthService(service.adapter);
+      const auth = new AuthService(service.adapter, { mfaKey: loadMfaKeyFromEnv(env) });
       const username = requireFlag(flags, "username");
       const password = readBootstrapPassword(env, {
         valueKey: "CALLERWIKI_AUTH_PASSWORD",
         fileKey: "CALLERWIKI_AUTH_PASSWORD_FILE"
       });
       const login = await auth.login(username, password, "local-cli");
-      await auth.revokeSession(login.sessionToken);
-      const issued = await auth.issueApiToken(login.context, {
+      let context;
+      if (login.mfaRequired) {
+        const totp = env.CALLERWIKI_AUTH_TOTP?.trim() ?? "";
+        const recoveryCode = env.CALLERWIKI_AUTH_RECOVERY_CODE?.trim() ?? "";
+        if (totp && recoveryCode) {
+          throw new ValidationError("CALLERWIKI_AUTH_TOTP 与 CALLERWIKI_AUTH_RECOVERY_CODE 只能配置一个");
+        }
+        if (!totp && !recoveryCode) {
+          throw new CallerWikiError("MFA_REQUIRED", "该账户已启用 MFA；请在受限环境中为 auth-token 设置 CALLERWIKI_AUTH_TOTP 或 CALLERWIKI_AUTH_RECOVERY_CODE", 401);
+        }
+        const verified = await auth.verifyMfaChallenge(
+          login.challengeToken,
+          totp ? { code: totp } : { recoveryCode },
+          "local-cli"
+        );
+        await auth.revokeSession(verified.sessionToken);
+        context = verified.context;
+      } else {
+        await auth.revokeSession(login.sessionToken);
+        context = login.context;
+      }
+      const issued = await auth.issueApiToken(context, {
         label: flags.get("label") ?? "只读客户端",
         capabilities: csvFlag(flags.get("capabilities") ?? "knowledge:read"),
         dataScopes: csvFlag(requireFlag(flags, "scopes"))
       });
       printJson(io, issued);
+      return 0;
+    }
+    if (command === "auth-mfa-reset") {
+      const service = await openService(requireFlag(flags, "data"));
+      const auth = new AuthService(service.adapter, { mfaKey: loadMfaKeyFromEnv(env) });
+      const password = readBootstrapPassword(env, {
+        valueKey: "CALLERWIKI_AUTH_PASSWORD",
+        fileKey: "CALLERWIKI_AUTH_PASSWORD_FILE"
+      });
+      const user = await auth.resetMfaForLocalRecovery(requireFlag(flags, "username"), password);
+      printJson(io, { username: user.username, mfaEnabled: user.mfaEnabled, sessionsRevoked: true });
       return 0;
     }
     if (command === "candidates") {
@@ -349,7 +382,7 @@ export async function runCli(
       if (mode !== "production") {
         throw new ValidationError("--mode 只允许 production 或 demo");
       }
-      const auth = new AuthService(service.adapter);
+      const auth = new AuthService(service.adapter, { mfaKey: loadMfaKeyFromEnv(env) });
       const sync = openFnsCoordinator(service, env);
       // If the first sync cannot be confirmed, the service still starts with an explicit
       // error status and the previous complete snapshot; it never serves a partial page set.

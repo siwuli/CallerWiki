@@ -4,6 +4,7 @@ import { scanEgressPolicy } from "./atomic-compiler.ts";
 import { ConflictError, ForbiddenError, NotFoundError, CallerWikiError, ValidationError } from "./errors.ts";
 import { scanSecrets } from "./frontmatter.ts";
 import { sha256Hex, stableStringify } from "./hash.ts";
+import { redactSensitiveValue } from "./redact.ts";
 import { itemContentHash, itemIdFor, locatorFor, normalizeAppliesTo } from "./mock-compiler.ts";
 import { canAccess } from "./search.ts";
 import type { CallerWikiService } from "./service.ts";
@@ -581,7 +582,12 @@ async function audit(ctx: CallerToolContext, action: string, details: Record<str
   await ctx.service.adapter.putRecord(
     "audit",
     `audit-${randomUUID()}`,
-    { actorId: ctx.principal.id, action, at: new Date().toISOString(), details },
+    {
+      actorId: ctx.principal.id,
+      action,
+      at: new Date().toISOString(),
+      details: redactSensitiveValue(details) as Record<string, unknown>
+    },
     null
   );
 }

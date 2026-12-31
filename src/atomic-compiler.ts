@@ -12,6 +12,7 @@ import {
 } from "./errors.ts";
 import { normalizeMarkdown, redactSecrets, scanSecrets } from "./frontmatter.ts";
 import { sha256Hex, stableStringify } from "./hash.ts";
+import { redactSensitiveValue } from "./redact.ts";
 import {
   itemContentHash,
   itemIdFor,
@@ -1431,7 +1432,7 @@ export class AtomicCompileCoordinator {
     await this.service.adapter.putRecord(
       "audit",
       `audit-${randomUUID()}`,
-      { actorId, action, at: this.now(), details },
+      { actorId, action, at: this.now(), details: redactSensitiveValue(details) as Record<string, unknown> },
       null
     );
   }

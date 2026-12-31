@@ -6,12 +6,35 @@ import {
   scryptSync,
   timingSafeEqual
 } from "node:crypto";
-import { ConflictError, ForbiddenError, NotFoundError, CallerWikiError, ValidationError } from "./errors.ts";
+import { ConflictError, ForbiddenError, NotFoundError, RateLimitError, CallerWikiError, ValidationError } from "./errors.ts";
+import {
+  MFA_CHALLENGE_TTL_MS,
+  MFA_ENROLLMENT_TTL_MS,
+  MFA_MAX_CHALLENGE_ATTEMPTS,
+  buildOtpAuthUri,
+  decryptMfaSecret,
+  encryptMfaSecret,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  normalizeRecoveryCode,
+  verifyRecoveryCode,
+  verifyTotpCode,
+  type EncryptedMfaSecret,
+  type MfaKeyMaterial,
+  type StoredRecoveryCode
+} from "./mfa.ts";
+import { AttemptLimiter, type AttemptLease, type AttemptRule } from "./rate-limit.ts";
 import type { StorageAdapter } from "./storage.ts";
 import type { Principal } from "./types.ts";
 
 export const SESSION_COOKIE = "callerwiki_session";
+export const MFA_COOKIE = "callerwiki_mfa";
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+export const SESSION_MAX_PER_USER = 10;
+const LOGIN_ACCOUNT_RULE = { maxFailures: 5, windowMs: 15 * 60 * 1000, blockMs: 15 * 60 * 1000 };
+const LOGIN_CLIENT_RULE = { maxFailures: 20, windowMs: 15 * 60 * 1000, blockMs: 15 * 60 * 1000 };
+const MFA_ACCOUNT_RULE = { maxFailures: 8, windowMs: 15 * 60 * 1000, blockMs: 15 * 60 * 1000 };
+const MFA_CLIENT_RULE = { maxFailures: 25, windowMs: 15 * 60 * 1000, blockMs: 15 * 60 * 1000 };
 export const AUTH_CAPABILITIES = [
   "knowledge:read",
   "docs:read",
@@ -42,9 +65,20 @@ export interface UserRecord {
   role: "owner" | "member";
   scopes: string[];
   password: PasswordHash;
+  mfa?: UserMfaRecord;
   disabled: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UserMfaRecord {
+  enabled: boolean;
+  secretEncrypted: EncryptedMfaSecret | null;
+  pendingCreatedAt: string | null;
+  pendingExpiresAt: string | null;
+  enabledAt: string | null;
+  lastTotpCounter: number | null;
+  recoveryCodes: StoredRecoveryCode[];
 }
 
 export interface PublicUser {
@@ -53,6 +87,7 @@ export interface PublicUser {
   displayName: string;
   role: "owner" | "member";
   scopes: string[];
+  mfaEnabled: boolean;
   disabled: boolean;
   createdAt: string;
 }
@@ -99,9 +134,34 @@ export interface AuthContext {
 }
 
 export interface LoginResult {
+  mfaRequired: false;
   sessionToken: string;
   context: AuthContext;
   maxAgeSeconds: number;
+}
+
+export interface MfaChallengeLoginResult {
+  mfaRequired: true;
+  challengeToken: string;
+  expiresInSeconds: number;
+}
+
+export type LoginOutcome = LoginResult | MfaChallengeLoginResult;
+
+export interface MfaChallengeRecord {
+  id: string;
+  userId: string;
+  createdAt: string;
+  expiresAt: string;
+  attempts: number;
+  consumedAt: string | null;
+}
+
+export interface MfaStatus {
+  enabled: boolean;
+  pending: boolean;
+  recoveryCodesRemaining: number;
+  configured: boolean;
 }
 
 function nowMs(clock: () => Date): number {
@@ -214,6 +274,7 @@ function publicUser(user: UserRecord): PublicUser {
     displayName: user.displayName,
     role: user.role,
     scopes: [...user.scopes],
+    mfaEnabled: Boolean(user.mfa?.enabled),
     disabled: user.disabled,
     createdAt: user.createdAt
   };
@@ -231,6 +292,18 @@ function publicToken(token: ApiTokenRecord): PublicApiToken {
   };
 }
 
+function rateKeyFingerprint(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function invalidCredentialsError(): CallerWikiError {
+  return new CallerWikiError("AUTH_INVALID_CREDENTIALS", "用户名或密码错误", 401);
+}
+
+function authRateLimitedError(retryAfterSeconds: number): RateLimitError {
+  return new RateLimitError("AUTH_RATE_LIMITED", "登录失败次数过多，请稍后再试", retryAfterSeconds);
+}
+
 /**
  * A minimal local identity store. Password/token verifiers are persisted as one-way
  * hashes; raw session/API tokens exist only in the HTTP response that issued them.
@@ -239,13 +312,30 @@ function publicToken(token: ApiTokenRecord): PublicApiToken {
 export class AuthService {
   readonly adapter: StorageAdapter;
   private clock: () => Date;
-  private failedLogins = new Map<string, { count: number; windowStart: number; blockedUntil: number }>();
   private dummyPassword: PasswordHash;
+  private loginAccountLimiter: AttemptLimiter;
+  private loginClientLimiter: AttemptLimiter;
+  private mfaAccountLimiter: AttemptLimiter;
+  private mfaClientLimiter: AttemptLimiter;
+  private mfaKey: MfaKeyMaterial | null;
 
-  constructor(adapter: StorageAdapter, options: { clock?: () => Date } = {}) {
+  constructor(
+    adapter: StorageAdapter,
+    options: {
+      clock?: () => Date;
+      mfaKey?: MfaKeyMaterial | null;
+      maxLoginEntries?: number;
+    } = {}
+  ) {
     this.adapter = adapter;
     this.clock = options.clock ?? (() => new Date());
     this.dummyPassword = hashPassword(randomToken("synthetic-dummy-"));
+    this.mfaKey = options.mfaKey ?? null;
+    const maxEntries = Math.max(64, options.maxLoginEntries ?? 20_000);
+    this.loginAccountLimiter = new AttemptLimiter({ clock: this.clock, maxEntries, clearOnSuccess: true });
+    this.loginClientLimiter = new AttemptLimiter({ clock: this.clock, maxEntries: maxEntries * 2, clearOnSuccess: false });
+    this.mfaAccountLimiter = new AttemptLimiter({ clock: this.clock, maxEntries, clearOnSuccess: true });
+    this.mfaClientLimiter = new AttemptLimiter({ clock: this.clock, maxEntries: maxEntries * 2, clearOnSuccess: false });
   }
 
   private now(): string {
@@ -281,6 +371,11 @@ export class AuthService {
   private async findUserByUsername(username: string): Promise<{ record: any; value: UserRecord } | null> {
     const normalized = username.trim().toLowerCase();
     return (await this.listUsersInternal()).find((entry) => entry.value.username === normalized) ?? null;
+  }
+
+  private async findUserById(userId: string): Promise<{ record: any; value: UserRecord } | null> {
+    const record = await this.adapter.getRecord<UserRecord>("users", userId);
+    return record ? { record, value: record.value } : null;
   }
 
   /**
@@ -371,73 +466,733 @@ export class AuthService {
     }
     const updated: UserRecord = { ...record.value, disabled, updatedAt: this.now() };
     await this.adapter.putRecord("users", userId, updated, record.revision);
+    if (disabled) {
+      await this.revokeUserSessions(userId, actor.sessionId);
+    }
     return publicUser(updated);
   }
 
-  private rateKeys(username: string, remoteKey: string): string[] {
-    return [`user:${username.trim().toLowerCase()}`, `ip:${remoteKey}`];
+  private accountKey(prefix: string, value: string): string {
+    return `${prefix}:acct:${rateKeyFingerprint(value)}`;
   }
 
-  private checkRateLimit(username: string, remoteKey: string): void {
-    const now = nowMs(this.clock);
-    for (const key of this.rateKeys(username, remoteKey)) {
-      const entry = this.failedLogins.get(key);
-      if (entry && entry.blockedUntil > now) {
-        throw new CallerWikiError("AUTH_RATE_LIMITED", "登录失败次数过多，请稍后再试", 429);
-      }
-    }
+  private clientKey(prefix: string, remoteKey: string): string {
+    return `${prefix}:client:${rateKeyFingerprint(remoteKey || "unknown")}`;
   }
 
-  private recordLoginFailure(username: string, remoteKey: string): void {
-    const now = nowMs(this.clock);
-    for (const key of this.rateKeys(username, remoteKey)) {
-      let entry = this.failedLogins.get(key);
-      if (!entry || now - entry.windowStart > 10 * 60 * 1000) {
-        entry = { count: 0, windowStart: now, blockedUntil: 0 };
-      }
-      entry.count += 1;
-      if (entry.count >= 5) {
-        entry.blockedUntil = now + 10 * 60 * 1000;
-      }
-      this.failedLogins.set(key, entry);
+  private acquireAttemptPair(
+    accountLimiter: AttemptLimiter,
+    clientLimiter: AttemptLimiter,
+    accountKey: string,
+    clientKey: string,
+    accountRule: AttemptRule,
+    clientRule: AttemptRule
+  ): { account: AttemptLease; client: AttemptLease } {
+    const account = accountLimiter.begin(accountKey, accountRule);
+    if (!account.allowed) {
+      throw authRateLimitedError(account.retryAfterSeconds);
     }
+    const client = clientLimiter.begin(clientKey, clientRule);
+    if (!client.allowed) {
+      account.cancel();
+      throw authRateLimitedError(client.retryAfterSeconds);
+    }
+    return { account, client };
   }
 
-  private clearLoginFailures(username: string, remoteKey: string): void {
-    for (const key of this.rateKeys(username, remoteKey)) {
-      this.failedLogins.delete(key);
-    }
-  }
-
-  async login(username: string, password: string, remoteKey: string): Promise<LoginResult> {
-    this.checkRateLimit(username, remoteKey);
-    const found = await this.findUserByUsername(username);
-    const candidateHash = found?.value.password ?? this.dummyPassword;
-    const valid = verifyPassword(password, candidateHash);
-    if (!found || found.value.disabled || !valid) {
-      this.recordLoginFailure(username, remoteKey);
-      throw new CallerWikiError("AUTH_INVALID_CREDENTIALS", "用户名或密码错误", 401);
-    }
-    this.clearLoginFailures(username, remoteKey);
+  private async createSessionResult(user: UserRecord): Promise<LoginResult> {
+    await this.revokeExcessSessions(user.id);
     const now = nowMs(this.clock);
     const sessionToken = randomToken("callerwiki_sess_");
     const csrfToken = randomToken("callerwiki_csrf_");
     const session: SessionRecord = {
       id: tokenHash(sessionToken),
-      userId: found.value.id,
+      userId: user.id,
       csrfToken,
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
       revokedAt: null
     };
     await this.adapter.putRecord("sessions", session.id, session, null);
-    const context = this.contextForUser(found.value, {
+    const context = this.contextForUser(user, {
       kind: "session",
       csrfToken,
       sessionId: session.id,
-      capabilities: capabilitiesFromScopes(found.value.scopes)
+      capabilities: capabilitiesFromScopes(user.scopes)
     });
-    return { sessionToken, context, maxAgeSeconds: Math.floor(SESSION_TTL_MS / 1000) };
+    return {
+      mfaRequired: false,
+      sessionToken,
+      context,
+      maxAgeSeconds: Math.floor(SESSION_TTL_MS / 1000)
+    };
+  }
+
+  private async revokeExcessSessions(userId: string): Promise<void> {
+    const records = (await this.adapter.listRecords<SessionRecord>("sessions"))
+      .filter(
+        (record) =>
+          record.value.userId === userId &&
+          !record.value.revokedAt &&
+          Date.parse(record.value.expiresAt) > nowMs(this.clock)
+      )
+      .sort((left, right) => left.value.createdAt.localeCompare(right.value.createdAt));
+    const excess = records.length - (SESSION_MAX_PER_USER - 1);
+    for (const record of records.slice(0, Math.max(0, excess))) {
+      await this.adapter.putRecord(
+        "sessions",
+        record.key,
+        { ...record.value, revokedAt: this.now() },
+        record.revision
+      );
+    }
+  }
+
+  private async revokeUserSessions(userId: string, exceptSessionId: string | null = null): Promise<void> {
+    const records = await this.adapter.listRecords<SessionRecord>("sessions");
+    for (const record of records) {
+      if (
+        record.value.userId === userId &&
+        !record.value.revokedAt &&
+        record.key !== exceptSessionId &&
+        Date.parse(record.value.expiresAt) > nowMs(this.clock)
+      ) {
+        await this.adapter.putRecord(
+          "sessions",
+          record.key,
+          { ...record.value, revokedAt: this.now() },
+          record.revision
+        );
+      }
+    }
+  }
+
+  private async beginMfaChallenge(user: UserRecord): Promise<MfaChallengeLoginResult> {
+    if (!user.mfa?.enabled || !user.mfa.secretEncrypted) {
+      throw new CallerWikiError("MFA_STATE_INVALID", "MFA 状态不完整；拒绝绕过第二因素", 503);
+    }
+    if (!this.mfaKey) {
+      throw new CallerWikiError("MFA_NOT_CONFIGURED", "该账户已启用 TOTP，但服务端未配置 MFA 密钥；拒绝登录", 503);
+    }
+    const now = nowMs(this.clock);
+    const challengeToken = randomToken("callerwiki_mfa_");
+    const challenge: MfaChallengeRecord = {
+      id: tokenHash(challengeToken),
+      userId: user.id,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + MFA_CHALLENGE_TTL_MS).toISOString(),
+      attempts: 0,
+      consumedAt: null
+    };
+    await this.adapter.putRecord("mfaChallenges", challenge.id, challenge, null);
+    return {
+      mfaRequired: true,
+      challengeToken,
+      expiresInSeconds: Math.floor(MFA_CHALLENGE_TTL_MS / 1000)
+    };
+  }
+
+  async login(username: string, password: string, remoteKey: string): Promise<LoginOutcome> {
+    const normalizedUsername = typeof username === "string" ? username.trim().toLowerCase() : "";
+    const leases = this.acquireAttemptPair(
+      this.loginAccountLimiter,
+      this.loginClientLimiter,
+      this.accountKey("login", normalizedUsername || "invalid"),
+      this.clientKey("login", remoteKey),
+      LOGIN_ACCOUNT_RULE,
+      LOGIN_CLIENT_RULE
+    );
+    let accountSettled = false;
+    let clientSettled = false;
+    const finish = (success: boolean) => {
+      if (!accountSettled) {
+        leases.account.finish(success);
+        accountSettled = true;
+      }
+      if (!clientSettled) {
+        leases.client.finish(success);
+        clientSettled = true;
+      }
+    };
+    try {
+      const oversizedInput =
+        normalizedUsername.length > 128 || typeof password !== "string" || password.length > 1024;
+      const found = oversizedInput ? null : await this.findUserByUsername(normalizedUsername);
+      const candidateHash = found?.value.password ?? this.dummyPassword;
+      const candidatePassword = typeof password === "string" ? password.slice(0, 1024) : "";
+      const valid = verifyPassword(candidatePassword, candidateHash);
+      if (oversizedInput || !found || found.value.disabled || !valid) {
+        finish(false);
+        throw invalidCredentialsError();
+      }
+      finish(true);
+      if (found.value.mfa?.enabled) {
+        return await this.beginMfaChallenge(found.value);
+      }
+      return await this.createSessionResult(found.value);
+    } catch (error) {
+      if (error instanceof CallerWikiError && error.code === "AUTH_MFA_INVALID") {
+        if (!accountSettled) {
+          leases.account.finish(false);
+          accountSettled = true;
+        }
+        if (!clientSettled) {
+          leases.client.finish(false);
+          clientSettled = true;
+        }
+      } else {
+        if (!accountSettled) {
+          leases.account.cancel();
+          accountSettled = true;
+        }
+        if (!clientSettled) {
+          leases.client.cancel();
+          clientSettled = true;
+        }
+      }
+      throw error;
+    }
+  }
+
+  private async verifyCurrentPassword(
+    actor: AuthContext,
+    password: string,
+    remoteKey: string
+  ): Promise<{ record: any; value: UserRecord }> {
+    const publicUser = this.requireUser(actor);
+    const found = await this.findUserById(publicUser.id);
+    if (!found || found.value.disabled) {
+      throw new ForbiddenError("当前密码校验失败");
+    }
+    const leases = this.acquireAttemptPair(
+      this.loginAccountLimiter,
+      this.loginClientLimiter,
+      this.accountKey("reauth", found.value.id),
+      this.clientKey("reauth", remoteKey),
+      LOGIN_ACCOUNT_RULE,
+      LOGIN_CLIENT_RULE
+    );
+    let accountSettled = false;
+    let clientSettled = false;
+    const settle = (success: boolean) => {
+      if (!accountSettled) {
+        leases.account.finish(success);
+        accountSettled = true;
+      }
+      if (!clientSettled) {
+        leases.client.finish(success);
+        clientSettled = true;
+      }
+    };
+    try {
+      const valid =
+        typeof password === "string" &&
+        password.length <= 1024 &&
+        verifyPassword(password, found.value.password);
+      settle(valid);
+      if (!valid) {
+        throw new ForbiddenError("当前密码校验失败");
+      }
+      return found;
+    } catch (error) {
+      if (error instanceof CallerWikiError && error.code === "AUTH_MFA_INVALID") {
+        if (!accountSettled) {
+          leases.account.finish(false);
+          accountSettled = true;
+        }
+        if (!clientSettled) {
+          leases.client.finish(false);
+          clientSettled = true;
+        }
+      } else {
+        if (!accountSettled) {
+          leases.account.cancel();
+          accountSettled = true;
+        }
+        if (!clientSettled) {
+          leases.client.cancel();
+          clientSettled = true;
+        }
+      }
+      throw error;
+    }
+  }
+
+  private decryptUserSeed(user: UserRecord): string {
+    if (!this.mfaKey) {
+      throw new CallerWikiError("MFA_NOT_CONFIGURED", "服务端未配置 MFA 密钥", 503);
+    }
+    if (!user.mfa?.secretEncrypted) {
+      throw new CallerWikiError("MFA_STATE_INVALID", "MFA 状态不完整；拒绝绕过第二因素", 503);
+    }
+    return decryptMfaSecret(user.mfa.secretEncrypted, this.mfaKey, user.id, user.username);
+  }
+
+  private verifySecondFactor(
+    user: UserRecord,
+    input: { code?: string; recoveryCode?: string }
+  ): UserMfaRecord {
+    const mfa = user.mfa;
+    if (!mfa?.enabled || !mfa.secretEncrypted) {
+      throw new CallerWikiError("MFA_STATE_INVALID", "MFA 状态不完整；拒绝绕过第二因素", 503);
+    }
+    const hasCode = typeof input.code === "string" && input.code.length > 0;
+    const hasRecovery = typeof input.recoveryCode === "string" && input.recoveryCode.length > 0;
+    if (hasCode === hasRecovery) {
+      throw new ValidationError("请只提供一个 TOTP 验证码或一个恢复码");
+    }
+    if (hasCode) {
+      const secret = this.decryptUserSeed(user);
+      const result = verifyTotpCode(secret, input.code as string, nowMs(this.clock));
+      if (!result.valid || result.counter === null) {
+        throw new CallerWikiError("AUTH_MFA_INVALID", "验证码或恢复码无效", 401);
+      }
+      if (mfa.lastTotpCounter !== null && result.counter <= mfa.lastTotpCounter) {
+        throw new CallerWikiError("AUTH_MFA_INVALID", "验证码或恢复码无效", 401);
+      }
+      return { ...mfa, lastTotpCounter: result.counter };
+    }
+    const match = verifyRecoveryCode(input.recoveryCode as string, mfa.recoveryCodes);
+    if (!match) {
+      throw new CallerWikiError("AUTH_MFA_INVALID", "验证码或恢复码无效", 401);
+    }
+    return {
+      ...mfa,
+      recoveryCodes: mfa.recoveryCodes.map((entry, index) =>
+        index === match.index ? { ...entry, usedAt: this.now() } : entry
+      )
+    };
+  }
+
+  async getMfaStatus(actor: AuthContext): Promise<MfaStatus> {
+    const user = this.requireUser(actor);
+    const found = await this.findUserById(user.id);
+    if (!found) {
+      throw new NotFoundError("账户不存在");
+    }
+    const mfa = found.value.mfa;
+    return {
+      enabled: Boolean(mfa?.enabled),
+      pending: Boolean(
+        mfa &&
+          !mfa.enabled &&
+          mfa.secretEncrypted &&
+          mfa.pendingExpiresAt &&
+          Date.parse(mfa.pendingExpiresAt) > nowMs(this.clock)
+      ),
+      recoveryCodesRemaining: (mfa?.recoveryCodes ?? []).filter((entry) => !entry.usedAt).length,
+      configured: Boolean(this.mfaKey)
+    };
+  }
+
+  async beginTotpEnrollment(
+    actor: AuthContext,
+    password: string,
+    remoteKey: string
+  ): Promise<{ secret: string; otpauthUri: string; expiresAt: string }> {
+    await this.verifyCurrentPassword(actor, password, remoteKey);
+    const publicUser = this.requireUser(actor);
+    const found = await this.findUserById(publicUser.id);
+    if (!found) {
+      throw new NotFoundError("账户不存在");
+    }
+    if (found.value.mfa?.enabled) {
+      throw new ConflictError("MFA_ALREADY_ENABLED", "该账户已启用 MFA；请先验证当前第二因素后停用或重新注册");
+    }
+    if (!this.mfaKey) {
+      throw new CallerWikiError("MFA_NOT_CONFIGURED", "服务端未配置 MFA 密钥，不能开始 TOTP 注册", 503);
+    }
+    const secret = generateTotpSecret();
+    const now = nowMs(this.clock);
+    const mfa: UserMfaRecord = {
+      enabled: false,
+      secretEncrypted: encryptMfaSecret(secret, this.mfaKey, found.value.id, found.value.username),
+      pendingCreatedAt: new Date(now).toISOString(),
+      pendingExpiresAt: new Date(now + MFA_ENROLLMENT_TTL_MS).toISOString(),
+      enabledAt: null,
+      lastTotpCounter: null,
+      recoveryCodes: []
+    };
+    await this.adapter.putRecord(
+      "users",
+      found.value.id,
+      { ...found.value, mfa, updatedAt: this.now() },
+      found.record.revision
+    );
+    return {
+      secret,
+      otpauthUri: buildOtpAuthUri({ secret, username: found.value.username }),
+      expiresAt: mfa.pendingExpiresAt as string
+    };
+  }
+
+  async confirmTotpEnrollment(
+    actor: AuthContext,
+    code: string,
+    remoteKey: string
+  ): Promise<{ enabled: true; recoveryCodes: string[]; enabledAt: string }> {
+    const publicUser = this.requireUser(actor);
+    const found = await this.findUserById(publicUser.id);
+    if (!found) {
+      throw new NotFoundError("账户不存在");
+    }
+    if (found.value.mfa?.enabled) {
+      throw new ConflictError("MFA_ALREADY_ENABLED", "MFA 已经启用");
+    }
+    const pending = found.value.mfa;
+    if (
+      !pending?.secretEncrypted ||
+      !pending.pendingExpiresAt ||
+      Date.parse(pending.pendingExpiresAt) <= nowMs(this.clock)
+    ) {
+      throw new ConflictError("MFA_ENROLLMENT_EXPIRED", "MFA 注册已过期或尚未开始，请重新开始");
+    }
+    const leases = this.acquireAttemptPair(
+      this.mfaAccountLimiter,
+      this.mfaClientLimiter,
+      this.accountKey("mfa-enroll", found.value.id),
+      this.clientKey("mfa-enroll", remoteKey),
+      MFA_ACCOUNT_RULE,
+      MFA_CLIENT_RULE
+    );
+    let accountSettled = false;
+    let clientSettled = false;
+    const settle = (success: boolean) => {
+      if (!accountSettled) {
+        leases.account.finish(success);
+        accountSettled = true;
+      }
+      if (!clientSettled) {
+        leases.client.finish(success);
+        clientSettled = true;
+      }
+    };
+    try {
+      const secret = this.decryptUserSeed(found.value);
+      const verified = verifyTotpCode(secret, code, nowMs(this.clock));
+      if (!verified.valid || verified.counter === null) {
+        settle(false);
+        throw new ValidationError("TOTP 验证码无效");
+      }
+      const recovery = generateRecoveryCodes();
+      const enabledAt = this.now();
+      const mfa: UserMfaRecord = {
+        ...pending,
+        enabled: true,
+        pendingCreatedAt: null,
+        pendingExpiresAt: null,
+        enabledAt,
+        lastTotpCounter: verified.counter,
+        recoveryCodes: recovery.records
+      };
+      await this.adapter.putRecord(
+        "users",
+        found.value.id,
+        { ...found.value, mfa, updatedAt: enabledAt },
+        found.record.revision
+      );
+      await this.revokeUserSessions(found.value.id, actor.sessionId);
+      settle(true);
+      return { enabled: true, recoveryCodes: recovery.codes, enabledAt };
+    } catch (error) {
+      if (!accountSettled) {
+        leases.account.cancel();
+        accountSettled = true;
+      }
+      if (!clientSettled) {
+        leases.client.cancel();
+        clientSettled = true;
+      }
+      throw error;
+    }
+  }
+
+  async verifyMfaChallenge(
+    challengeToken: string,
+    input: { code?: string; recoveryCode?: string },
+    remoteKey: string
+  ): Promise<LoginResult> {
+    if (
+      typeof challengeToken !== "string" ||
+      !challengeToken.startsWith("callerwiki_mfa_") ||
+      challengeToken.length > 300
+    ) {
+      throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
+    }
+    const challengeId = tokenHash(challengeToken);
+    const initialChallenge = await this.adapter.getRecord<MfaChallengeRecord>("mfaChallenges", challengeId);
+    if (
+      !initialChallenge ||
+      initialChallenge.value.consumedAt ||
+      Date.parse(initialChallenge.value.expiresAt) <= nowMs(this.clock)
+    ) {
+      throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
+    }
+    const found = await this.findUserById(initialChallenge.value.userId);
+    if (!found || found.value.disabled) {
+      throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
+    }
+    const hasCode = typeof input.code === "string" && input.code.length > 0;
+    const hasRecovery = typeof input.recoveryCode === "string" && input.recoveryCode.length > 0;
+    if (hasCode === hasRecovery) {
+      throw new ValidationError("请只提供一个 TOTP 验证码或一个恢复码");
+    }
+    const leases = this.acquireAttemptPair(
+      this.mfaAccountLimiter,
+      this.mfaClientLimiter,
+      this.accountKey("mfa-verify", found.value.id),
+      this.clientKey("mfa-verify", remoteKey),
+      MFA_ACCOUNT_RULE,
+      MFA_CLIENT_RULE
+    );
+    let accountSettled = false;
+    let clientSettled = false;
+    const settle = (mode: "success" | "failure" | "cancel") => {
+      if (!accountSettled) {
+        if (mode === "cancel") leases.account.cancel();
+        else leases.account.finish(mode === "success");
+        accountSettled = true;
+      }
+      if (!clientSettled) {
+        if (mode === "cancel") leases.client.cancel();
+        else leases.client.finish(mode === "success");
+        clientSettled = true;
+      }
+    };
+    try {
+      const verified = await this.adapter.withLock(`mfa-challenge:${challengeId}`, async () => {
+        const challengeRecord = await this.adapter.getRecord<MfaChallengeRecord>("mfaChallenges", challengeId);
+        if (
+          !challengeRecord ||
+          challengeRecord.value.consumedAt ||
+          Date.parse(challengeRecord.value.expiresAt) <= nowMs(this.clock) ||
+          challengeRecord.value.attempts >= MFA_MAX_CHALLENGE_ATTEMPTS
+        ) {
+          throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
+        }
+        const currentUser = await this.findUserById(challengeRecord.value.userId);
+        if (!currentUser || currentUser.value.disabled) {
+          throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
+        }
+        try {
+          const updatedMfa = this.verifySecondFactor(currentUser.value, input);
+          const nowIso = this.now();
+          const updatedUser: UserRecord = { ...currentUser.value, mfa: updatedMfa, updatedAt: nowIso };
+          await this.adapter.putRecord("users", currentUser.value.id, updatedUser, currentUser.record.revision);
+          await this.adapter.putRecord(
+            "mfaChallenges",
+            challengeId,
+            { ...challengeRecord.value, consumedAt: nowIso },
+            challengeRecord.revision
+          );
+          return updatedUser;
+        } catch (error) {
+          if (
+            error instanceof CallerWikiError &&
+            (error.httpStatus === 503 || error.httpStatus === 422 || error.code === "AUTH_MFA_INVALID")
+          ) {
+            const attempts = challengeRecord.value.attempts + 1;
+            await this.adapter.putRecord(
+              "mfaChallenges",
+              challengeId,
+              {
+                ...challengeRecord.value,
+                attempts,
+                consumedAt:
+                  attempts >= MFA_MAX_CHALLENGE_ATTEMPTS ? this.now() : challengeRecord.value.consumedAt
+              },
+              challengeRecord.revision
+            );
+            if (error.code === "AUTH_MFA_INVALID" && attempts >= MFA_MAX_CHALLENGE_ATTEMPTS) {
+              throw new RateLimitError(
+                "AUTH_MFA_RATE_LIMITED",
+                "MFA 验证尝试过多，请重新登录",
+                60
+              );
+            }
+          }
+          throw error;
+        }
+      });
+      const stillValid = await this.findUserById(verified.id);
+      if (!stillValid || stillValid.value.disabled) {
+        settle("failure");
+        throw new CallerWikiError("MFA_CHALLENGE_INVALID", "MFA 登录挑战无效或已过期，请重新登录", 401);
+      }
+      settle("success");
+      return await this.createSessionResult(stillValid.value);
+    } catch (error) {
+      if (
+        error instanceof CallerWikiError &&
+        (error.httpStatus === 503 || error.httpStatus === 422 || error.httpStatus === 409)
+      ) {
+        settle("cancel");
+      } else if (error instanceof CallerWikiError && error.httpStatus === 429) {
+        // The attempt already failed and was counted; do not double-count.
+        settle("failure");
+      } else {
+        settle("failure");
+      }
+      throw error;
+    }
+  }
+
+  async disableMfa(
+    actor: AuthContext,
+    input: { password: string; code?: string; recoveryCode?: string },
+    remoteKey: string
+  ): Promise<{ enabled: false }> {
+    await this.verifyCurrentPassword(actor, input.password, remoteKey);
+    const publicUser = this.requireUser(actor);
+    const found = await this.findUserById(publicUser.id);
+    if (!found) {
+      throw new NotFoundError("账户不存在");
+    }
+    if (!found.value.mfa?.enabled) {
+      throw new ConflictError("MFA_NOT_ENABLED", "该账户尚未启用 MFA");
+    }
+    const leases = this.acquireAttemptPair(
+      this.mfaAccountLimiter,
+      this.mfaClientLimiter,
+      this.accountKey("mfa-disable", found.value.id),
+      this.clientKey("mfa-disable", remoteKey),
+      MFA_ACCOUNT_RULE,
+      MFA_CLIENT_RULE
+    );
+    let accountSettled = false;
+    let clientSettled = false;
+    const settle = (success: boolean) => {
+      if (!accountSettled) {
+        leases.account.finish(success);
+        accountSettled = true;
+      }
+      if (!clientSettled) {
+        leases.client.finish(success);
+        clientSettled = true;
+      }
+    };
+    try {
+      const updatedMfa = this.verifySecondFactor(found.value, input);
+      const { mfa: _removed, ...rest } = found.value;
+      const updated: UserRecord = { ...rest, updatedAt: this.now() };
+      await this.adapter.putRecord("users", found.value.id, updated, found.record.revision);
+      await this.revokeUserSessions(found.value.id, actor.sessionId);
+      settle(true);
+      return { enabled: false };
+    } catch (error) {
+      if (error instanceof CallerWikiError && error.code === "AUTH_MFA_INVALID") {
+        if (!accountSettled) {
+          leases.account.finish(false);
+          accountSettled = true;
+        }
+        if (!clientSettled) {
+          leases.client.finish(false);
+          clientSettled = true;
+        }
+      } else {
+        if (!accountSettled) {
+          leases.account.cancel();
+          accountSettled = true;
+        }
+        if (!clientSettled) {
+          leases.client.cancel();
+          clientSettled = true;
+        }
+      }
+      throw error;
+    }
+  }
+
+  async regenerateRecoveryCodes(
+    actor: AuthContext,
+    input: { password: string; code: string },
+    remoteKey: string
+  ): Promise<{ recoveryCodes: string[] }> {
+    await this.verifyCurrentPassword(actor, input.password, remoteKey);
+    const publicUser = this.requireUser(actor);
+    const found = await this.findUserById(publicUser.id);
+    if (!found) {
+      throw new NotFoundError("账户不存在");
+    }
+    if (!found.value.mfa?.enabled) {
+      throw new ConflictError("MFA_NOT_ENABLED", "该账户尚未启用 MFA");
+    }
+    const leases = this.acquireAttemptPair(
+      this.mfaAccountLimiter,
+      this.mfaClientLimiter,
+      this.accountKey("mfa-regenerate", found.value.id),
+      this.clientKey("mfa-regenerate", remoteKey),
+      MFA_ACCOUNT_RULE,
+      MFA_CLIENT_RULE
+    );
+    let accountSettled = false;
+    let clientSettled = false;
+    const settle = (success: boolean) => {
+      if (!accountSettled) {
+        leases.account.finish(success);
+        accountSettled = true;
+      }
+      if (!clientSettled) {
+        leases.client.finish(success);
+        clientSettled = true;
+      }
+    };
+    try {
+      const updatedMfa = this.verifySecondFactor(found.value, { code: input.code });
+      const recovery = generateRecoveryCodes();
+      await this.adapter.putRecord(
+        "users",
+        found.value.id,
+        { ...found.value, mfa: { ...updatedMfa, recoveryCodes: recovery.records }, updatedAt: this.now() },
+        found.record.revision
+      );
+      settle(true);
+      return { recoveryCodes: recovery.codes };
+    } catch (error) {
+      if (error instanceof CallerWikiError && error.code === "AUTH_MFA_INVALID") {
+        if (!accountSettled) {
+          leases.account.finish(false);
+          accountSettled = true;
+        }
+        if (!clientSettled) {
+          leases.client.finish(false);
+          clientSettled = true;
+        }
+      } else {
+        if (!accountSettled) {
+          leases.account.cancel();
+          accountSettled = true;
+        }
+        if (!clientSettled) {
+          leases.client.cancel();
+          clientSettled = true;
+        }
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Local operator-only recovery for a lost authenticator and lost recovery
+   * codes. It is not exposed over HTTP; it still verifies the account password
+   * and removes all sessions/MFA material so a later login is password-only.
+   */
+  async resetMfaForLocalRecovery(username: string, password: string): Promise<PublicUser> {
+    const found = await this.findUserByUsername(username);
+    const valid =
+      Boolean(found) &&
+      !found!.value.disabled &&
+      typeof password === "string" &&
+      password.length <= 1024 &&
+      verifyPassword(password, found!.value.password);
+    if (!found || !valid) {
+      throw invalidCredentialsError();
+    }
+    const { mfa: _removed, ...rest } = found.value;
+    const updated: UserRecord = { ...rest, updatedAt: this.now() };
+    await this.adapter.putRecord("users", found.value.id, updated, found.record.revision);
+    await this.revokeUserSessions(found.value.id);
+    return publicUser(updated);
   }
 
   private contextForUser(
