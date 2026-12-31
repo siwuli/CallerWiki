@@ -21,6 +21,7 @@ CallerWiki 是由 siwuli 维护的开源、自托管知识库。仓库包含的�
 - `/api/health/live` 与 `/api/health/ready` 端点；编译器不可用时显式报告，但不会阻塞调用方 MCP。
 - 带 SHA-256 清单与安全恢复校验的离线备份、验证和恢复命令。
 - 可选的 FNS Compose overlay 与配置渲染器，用于部署方自行管理的独立 FNS 3.7.2 服务。
+- 默认使用 `callerwiki-data` 命名卷；可选 vault bind 与独立高级 data-root overlay，路径预检不会创建宿主目录，FNS 路径保持独立。
 - 无秘密的凭据清单 schema 与离线校验器，不读取 SSH 设置或 secret 值。
 - 默认使用本地 BM25、可选出站 OpenAI 兼容向量的混合检索：中文二元组、技术标识符与数字、字段级 TF/DF/IDF、独立 exact 评分、RRF 融合、AES-256-GCM 加密缓存以及明确的模式与回退状态。远程出站默认全部关闭。
 - 更紧凑的响应式界面文案，以及桌面侧栏和移动端底部导航中的文档、AI 知识直接入口。
@@ -66,6 +67,14 @@ npm test
 - 向量缓存使用 AES-256-GCM 与仅属主可访问的密钥，按知识项、版本、内容哈希以及 provider/model/dimensions/配置指纹区分；更新、撤回、stale、超长或模型变更不会复用旧向量。
 - 词法与向量结果使用 RRF 融合；仅向量命中的释义候选须达到阈值后进入结果。完整架构、配置、API/CLI、可选 Compose overlay 和回滚步骤见[混合检索指南](docs/hybrid-retrieval.md)。
 
+## 可选持久化存储（默认 named volume）
+
+- 默认 `compose.yaml` 仍只使用 `callerwiki-data` 命名卷挂载 `/data`；`/data/vault` 保存 Markdown/附件镜像，状态、索引、向量缓存、附件 blob 和锁保存在 `/data/.callerwiki-state`、`/data/.callerwiki-locks` 等内部路径。
+- 只把 Markdown/附件镜像迁到物理目录：设置已存在且可绝对定位的 `CALLERWIKI_VAULT_DIR`，再追加 `-f compose.vault.yaml`。命名卷继续承载内部状态和高频 I/O。
+- 高级选项：设置已存在且可绝对定位的 `CALLERWIKI_DATA_DIR`，追加 `-f compose.data-dir.yaml`，整个 `/data` 改用宿主目录。两个 overlay 可同时使用；`CALLERWIKI_DATA_DIR` 不得等于或位于 `CALLERWIKI_VAULT_DIR` 内。
+- 两条 bind 都要求变量必填、绝对路径、已预创建目录和 `create_host_path: false`；启动前运行 `npm run storage:check -- --env-file deploy/.env`，该预检不会创建或修改路径。`FNS_CONFIG_DIR`/`FNS_DATA_DIR` 保持独立，不要求与 CallerWiki 同盘。
+- 备份必须覆盖同一停写时点的活跃内部状态与物理 vault；迁移、回滚、权限（UID/GID 10001）、NAS 只读浏览和“不要直接编辑镜像”的完整步骤见[存储配置指南](docs/storage-config.md)。
+
 ## 公网 HTTPS 入口、可选 MFA 与 FNS 路由
 
 - 可选的公网入口 overlay（`deploy/compose.public-edge.yaml`）要求显式配置规范 HTTPS origin、可信代理 CIDR、安全 Cookie 以及 Host/Origin allowlist。缺失或不一致的值会失败关闭。回环或私有环境继续使用既有的 `callerwiki_session` 行为。
@@ -95,6 +104,7 @@ npm test
 - [调用方 MCP 运维与安全](docs/caller-operations.md)
 - [调用方工作流与 JSON 模板](docs/caller-workflow.md)
 - [混合检索：BM25 与可选向量](docs/hybrid-retrieval.md)
+- [可选持久化存储与迁移](docs/storage-config.md)
 - [界面文案与密度规则](docs/ui-copy-style.md)
 - [备份、验证与恢复](docs/backup.md)
 - [可选 FNS Compose overlay](docs/fns-overlay.md)

@@ -401,3 +401,42 @@ test("存储写入边界：vault 镜像与 .callerwiki-state/.callerwiki-locks �
   }
   assert.equal(fs.existsSync(path.join(root, "vault", "escape.txt")), false);
 });
+
+test("存储文档：说明默认与可选布局、UID 10001、双位置备份、迁移/回滚和 NAS 只读浏览边界，无真实凭据或宿主私路径", () => {
+  const doc = read("docs/storage-config.md");
+  const deployDoc = read("docs/deployment.md");
+  const backupDoc = read("docs/backup.md");
+  const readme = read("README.md");
+  for (const required of [
+    "compose.vault.yaml",
+    "compose.data-dir.yaml",
+    "create_host_path: false",
+    "CALLERWIKI_VAULT_DIR",
+    "CALLERWIKI_DATA_DIR",
+    "FNS_CONFIG_DIR",
+    "FNS_DATA_DIR",
+    "UID/GID 10001",
+    "/data/.callerwiki-state",
+    "/data/.callerwiki-locks",
+    "只读 NAS 浏览与编辑边界",
+    "不要只删掉 `-f compose.vault.yaml` 就直接重启",
+    "同一停写时点",
+    "只备份宿主 vault 会丢失",
+    "只备份命名卷会丢失",
+    "不会静默创建空宿主目录"
+  ]) {
+    assert.ok(doc.includes(required), `storage guide must explain: ${required}`);
+  }
+  assert.match(doc, /CALLERWIKI_DATA_DIR` 不得等于 `CALLERWIKI_VAULT_DIR` 或位于其内部/);
+  assert.match(doc, /作者经 Wiki 授权页面、调用方 MCP 或带自己账号的 FNS\/Obsidian 编辑/);
+  assert.match(doc, /不能替代.*CallerWiki 的账户、dataScopes、capability/);
+  assert.match(doc, /不会更新 CallerWiki 快照、审核状态或知识时效/);
+  assert.match(doc, /离线验证不运行 Docker/);
+  assert.match(deployDoc, /见\[存储配置指南\]\(storage-config\.md\)/);
+  assert.match(deployDoc, /只复制宿主 vault 或只备份命名卷都不完整/);
+  assert.match(backupDoc, /必须从同一停写时点成对备份/);
+  assert.match(readme, /docs\/storage-config\.md/);
+  const published = `${doc}\n${deployDoc}\n${backupDoc}\n${readme}\n${read("deploy/.env.example")}`;
+  assert.equal(/\bsk-[A-Za-z0-9_-]{12,}\b/.test(published), false, "deployment docs must not embed credential-shaped keys");
+  assert.equal(/(?:[A-Za-z]:\\Users\\|\/home\/[A-Za-z0-9._-]+\/|\/Users\/[A-Za-z0-9._-]+\/)/.test(published), false, "docs must use placeholders, not host-specific user paths");
+});

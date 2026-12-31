@@ -12,6 +12,7 @@
 | `fns` | 可选 `compose.fns.yaml` | 固定上游 3.7.2 镜像；独立 vault/auth；UID/GID 10001；只读根；内部网络；无默认账户、密码、vault 或 token |
 | 可选编译器 | 仅外部提供 | 用户提供的运行时以只读方式挂载进服务；镜像绝不安装；要求显式出站同意 |
 | 可选混合检索 | 可选 `compose.embeddings.yaml` | 默认不启用；需要部署方自行选择的 OpenAI 兼容端点和仅属主可访问的嵌入密钥；出站、已发布知识与查询许可默认全部为 0 |
+| 可选持久化存储 | 可选 `compose.vault.yaml` / `compose.data-dir.yaml` | 默认 `callerwiki-data:/data` 不变；仅显式 overlay 才把 vault 或整个 `/data` 改为宿主 bind，不自动创建路径 |
 
 - CallerWiki 发布 `127.0.0.1:8787`，FNS 发布 `127.0.0.1:19000`。两者都不得使用 `0.0.0.0`、`::`、通配 DNS 或 host networking。
 - 远程访问需要经过审核的私有 TLS 反向代理或私有 VPN。设置显式 `CALLERWIKI_ALLOWED_HOSTS` 与 `CALLERWIKI_ALLOWED_ORIGINS`。只有验证可信 TLS 终止层后才设置 `CALLERWIKI_SECURE_COOKIES=1`。
@@ -19,6 +20,7 @@
 - FNS 是唯一人读可编辑的权威来源。CallerWiki 的 `/data` 卷是可恢复镜像，另含候选、审核状态、认证哈希和附件 blob，不是 FNS 备份。
 - 可选编译器 CLI 不随仓库分发。运维人员提供前必须审查其上游及传递依赖许可证。参见[编译器指南](compiler-operations.md)。
 - 可选混合检索 overlay 使用独立 secret 与独立许可开关，不改变默认端口或网络。配置、CLI、缓存与回滚见[混合检索指南](hybrid-retrieval.md)。
+- 可选持久化位置由 `compose.vault.yaml`（仅把 Markdown/附件镜像 bind 到 `/data/vault`，命名卷仍承载 `/data` 内部状态）和 `compose.data-dir.yaml`（高级：整个 `/data` bind 到 `CALLERWIKI_DATA_DIR`）控制，默认命名卷不变；见[存储配置指南](storage-config.md)。`FNS_CONFIG_DIR`/`FNS_DATA_DIR` 保持独立。
 
 ## 前提条件
 
@@ -45,6 +47,8 @@ cp .env.example .env
 - `CALLERWIKI_ALLOWED_ORIGINS=http://127.0.0.1:8787,http://localhost:8787,https://<private-wiki-host>`；
 - 只有在经过验证的 TLS 后才设置 `CALLERWIKI_SECURE_COOKIES=1`；
 - FNS bind 路径以及如有调整的 `FNS_PUBLISHED_PORT` 必须保持显式。
+
+只有显式选择存储 overlay 时，才需要在 `.env` 填入已预创建、绝对路径且 UID/GID 10001 可读写的专用目录；启动前在仓库根目录执行 `npm run storage:check -- --env-file deploy/.env`。缺失路径不会被 Compose 自动创建；完整示例、备份、迁移/回滚和 NAS 浏览边界见[存储配置指南](storage-config.md)。
 
 不要把 token 或密码写入 `.env`。创建受保护目录以及可以通过可信 secret 存储填充的 secret 文件：
 
@@ -160,6 +164,7 @@ docker compose $COMPOSE_FILES run --rm --no-deps --entrypoint node \
 
 - 停止 CallerWiki 与 FNS，或使用原子存储快照。CallerWiki 锁被持有时备份工具会拒绝；它不是热备份工具。
 - CallerWiki 备份包含 `vault/`、`.callerwiki-state/`（认证哈希、候选、审核状态、来源/知识项历史、附件 blob）以及其他敏感运行期状态。manifest 只记录相对路径、字节数和 SHA-256。备份本身也需要受限存储。
+- 使用可选存储 overlay 时，备份必须覆盖同一停写时点的活跃内部状态与物理 vault：vault-only 需要命名卷 `/data` 与宿主 `CALLERWIKI_VAULT_DIR`；data-dir-only 需要宿主 `CALLERWIKI_DATA_DIR`；两者同时使用则两个宿主目录都要。对容器 `/data` 运行官方备份会包含当前挂载的两个分支；只复制宿主 vault 或只备份命名卷都不完整。见[存储配置指南](storage-config.md)。
 - FNS 配置与存储是独立权威：停止 FNS 后，按 FNS 自身流程保留 `fns/config`、`fns/storage`、FNS 签名密钥和受保护 service token。同时包含 `.server_uuid` 等 FNS 持久化文件；完整文件集合以上游文档为准。不要把 CallerWiki 备份当作 FNS 备份。
 
 在栈停止后，于 `deploy/` 执行：
@@ -196,6 +201,8 @@ FNS 恢复是独立操作：停止 FNS 后，把 `fns/config` 与 `fns/storage` 
 2. 构建 caller-only 镜像。默认构建不得运行 npm，也不得包含编译器运行时。只有经过条款审查后，才通过挂载单独提供的运行时和 `compose.compiler.yaml` 添加服务器端编译器。
 3. 启动新栈，检查 `ps`、存活/就绪、MCP `tools/list` 和最小只读查询。FNS 使用固定 tag/digest、上游迁移说明和已验证 FNS 备份单独升级；绝不原地降级数据库。
 4. 失败时停止服务，恢复上一镜像和兼容数据备份，然后重新验证。不要从 `itemVersions` 重新发布已撤回知识项；保留墓碑和审计历史。
+
+增减 `compose.vault.yaml` 或 `compose.data-dir.yaml` 也是数据位置变更：先停 CallerWiki，按[存储配置指南](storage-config.md)的迁移或回滚步骤把当前活跃分支复制到新目标并核对，再启动新配置。不要只移除 overlay 就直接重启，否则可能让命名卷中的旧隐藏镜像与较新的 `.callerwiki-state` 配对。
 
 ## 凭据轮换与健康状态
 
