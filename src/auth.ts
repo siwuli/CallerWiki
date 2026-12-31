@@ -18,6 +18,10 @@ export const AUTH_CAPABILITIES = [
   "docs:write",
   "files:read",
   "review:write",
+  "sources:read",
+  "sources:write",
+  "proposals:write",
+  "proposals:review",
   "owner:manage"
 ] as const;
 export type AuthCapability = (typeof AUTH_CAPABILITIES)[number];
@@ -565,7 +569,9 @@ export class AuthService {
     const effectiveScopes = [
       ...record.value.dataScopes,
       ...record.value.capabilities,
-      ...(record.value.capabilities.includes("review:write") ? ["reviewer"] : [])
+      ...(record.value.capabilities.includes("review:write") || record.value.capabilities.includes("proposals:review")
+        ? ["reviewer"]
+        : [])
     ];
     return {
       kind: "token",

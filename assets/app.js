@@ -10,6 +10,10 @@
     "docs:write",
     "files:read",
     "review:write",
+    "sources:read",
+    "sources:write",
+    "proposals:write",
+    "proposals:review",
     "owner:manage"
   ]);
 
@@ -1193,7 +1197,8 @@
         <span class="chip ${candidate.quarantined ? "danger" : candidate.operation === "withdraw" ? "warn" : "accent"}">${candidate.quarantined ? "quarantined" : escapeHtml(candidate.operation)}</span>
         <h3>${escapeHtml(candidate.title)}</h3>
         <span class="chip">${escapeHtml(candidate.kind)}</span>
-        <span class="chip">${candidate.engine === "deterministic-mock-v1" ? "mock" : "AtomicStrata"}</span>
+        <span class="chip">${candidate.engine === "deterministic-mock-v1" ? "mock" : candidate.engine === "caller-mcp-evidence-v1" ? "调用方 MCP" : "AtomicStrata"}</span>
+        ${candidate.callerProvenance ? `<span class="chip" title="调用方模型名称不可信，仅作说明">调用方模型（未受信）：${escapeHtml(candidate.callerProvenance.modelName ?? "未声明")}</span>` : ""}
         <span class="chip">v${candidate.proposedVersion}</span>
       </div>
       <p class="result-statement">${escapeHtml(candidate.statement)}</p>
@@ -1456,9 +1461,23 @@
       return;
     }
     try {
-      const [users, tokens] = await Promise.all([api("/api/auth/users"), api("/api/auth/tokens")]);
+      const [users, tokens, mcpInfo] = await Promise.all([api("/api/auth/users"), api("/api/auth/tokens"), api("/api/mcp/info")]);
       const memberCapabilities = ["knowledge:read", "docs:read", "docs:write", "files:read", "review:write"];
-      const tokenCapabilities = memberCapabilities;
+      const capabilityOptions = mcpInfo.capabilities.map((entry) => `<label class="capability-option"><input type="checkbox" name="token-cap" value="${escapeHtml(entry.capability)}" ${entry.capability === "knowledge:read" ? "checked" : ""} /><span class="capability-copy"><strong>${escapeHtml(entry.label)}</strong> <code>${escapeHtml(entry.capability)}</code><small>${escapeHtml(entry.summary)}</small><small>工具：${escapeHtml((entry.tools ?? []).map((tool) => tool.name ?? tool).join(", ") || "—")}</small></span></label>`).join("");
+      const workflowSteps = (mcpInfo.writerExample?.workflow ?? []).map((step) => `<li>${escapeHtml(step)}</li>`).join("");
+      const mcpClientExample = [
+        "# Generic Streamable HTTP MCP client example; adapt field names to your client.",
+        "{",
+        '  "mcpServers": {',
+        '    "callerwiki": {',
+        '      "type": "http",',
+        '      "url": "https://<your-host>/mcp",',
+        '      "headers": { "Authorization": "Bearer ${CALLERWIKI_MCP_TOKEN}" }',
+        "    }",
+        "  }",
+        "}",
+        "# Keep CALLERWIKI_MCP_TOKEN in the client environment or secret store."
+      ].join("\n");
       main.innerHTML = `
         <header class="page-heading"><div><div class="eyebrow">owner</div><h1>账户与令牌</h1><p>本地 owner 管理人类账户与独立 API token。token 只在创建时返回一次，存储只保留不可逆哈希；公开注册不存在。</p></div></header>
         <section class="section-block panel-box"><h2>账户</h2>
@@ -1474,15 +1493,21 @@
           <div id="user-message" class="notice danger" hidden></div>
         </section>
         <section class="section-block panel-box"><h2>API token</h2>
-          <p class="hint">独立 token 有显式 capabilities 与数据 scopes。AI/只读客户端只应授予 <code>knowledge:read</code>，它们无法读取人读文档、附件或候选。撤销立即生效。</p>
+          <p class="hint">独立 token 有显式 capabilities 与数据 scopes。默认只读 <code>knowledge:read</code>；需要作者、提案或独立审核时分别签发最小 token，不要把多种能力默认合并。每个 token 的撤销立即生效，撤销后下一次 MCP 请求即 401。</p>
           <div class="table-list">${tokens.length ? tokens.map((token) => `<div class="table-row"><div><strong>${escapeHtml(token.label)}</strong><small>${escapeHtml(token.capabilities.join(", "))} · ${escapeHtml(token.dataScopes.join(", ") || "无数据范围")} · ${token.revokedAt ? "已撤销" : "有效"}</small></div>${token.revokedAt ? `<span class="chip danger">revoked ${escapeHtml(formatDate(token.revokedAt))}</span>` : `<button type="button" class="button secondary small" data-revoke-token="${escapeHtml(token.id)}">撤销</button>`}</div>`).join("") : `<div class="hint">还没有独立 API token。</div>`}</div>
           <form id="issue-token-form" class="inline-form spaced-form">
             <label class="field"><span>标签</span><input id="token-label" type="text" placeholder="如：MCP 只读客户端" required /></label>
             <div class="field"><span class="field-label">数据范围</span><div class="check-row">${scopeCheckboxes("token-scope", accessScopeChoices().slice(0, 1))}</div></div>
-            <div class="field"><span class="field-label">能力</span><div class="check-row">${tokenCapabilities.map((cap) => `<label><input type="checkbox" name="token-cap" value="${cap}" ${cap === "knowledge:read" ? "checked" : ""} />${cap}</label>`).join("")}</div></div>
-            <button type="submit" class="button small">创建只读 token</button>
+            <div class="field"><span class="field-label">能力（完整权限与工具说明）</span><div class="capability-options">${capabilityOptions}</div></div>
+            <button type="submit" class="button small">创建 token</button>
           </form>
           <div id="token-message" class="notice danger" hidden></div>
+        </section>
+        <section class="section-block panel-box" id="caller-mcp-workflow"><h2>调用方模型维护（无需服务器模型）</h2>
+          <p class="hint">远端 MCP 端点：<code>${escapeHtml(location.origin)}/mcp</code>（私有网络/TLS 反代后），HTTP 请求头 <code>Authorization: Bearer &lt;你保存的 callerwiki_pat_ token&gt;</code>。客户端模型自己读取源、写作/提案与审核所需的内容；服务器不调用额外 LLM，不读取你的模型凭据。服务器侧真实编译器仍可选且未配置不影响此流程。</p>
+          <ol class="caller-workflow-steps">${workflowSteps}</ol>
+          <p class="hint">不要使用 cookie、URL <code>?token=</code>、demo 身份头；不要把 token 粘贴到对话、日志或提交到仓库。本页只在签发时显示一次 token，之后只显示哈希存储记录。</p>
+          <details><summary>通用 MCP 客户端示例（token 留在外部环境）</summary><pre class="code-snippet">${escapeHtml(mcpClientExample)}</pre></details>
         </section>`;
       $("#create-user-form").addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -1521,7 +1546,7 @@
           });
           await renderSettings();
           openModal(
-            "只读 token 已创建（仅显示一次）",
+            "token 已创建（仅显示一次）",
             `<div class="token-once">请立刻保存到你的客户端运行环境或 secret 文件管理工具。服务器不保存原始 token，离开后无法再次查看。<span class="token-value" id="token-once-value">${escapeHtml(result.token)}</span></div>
              <div class="modal-actions"><button type="button" class="button" id="token-once-copy">复制</button><button type="button" class="button secondary" data-close-modal>我已保存</button></div>`
           );

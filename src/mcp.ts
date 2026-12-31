@@ -1,9 +1,18 @@
 import { createInterface } from "node:readline";
 import { NotFoundError, toErrorPayload } from "./errors.ts";
+import type { AuthCapability } from "./auth.ts";
+import type { FnsSyncCoordinator } from "./fns-sync.ts";
+import {
+  callCallerTool,
+  callerToolsForCapabilities,
+  capabilitiesForCallerTool,
+  sanitizeCallerError
+} from "./mcp-caller.ts";
 import type { CallerWikiService } from "./service.ts";
 import type { Principal } from "./types.ts";
 
 export const MCP_READ_ONLY_TOOLS = ["search_knowledge", "get_item", "get_related"] as const;
+export const MCP_HTTP_PROTOCOL_VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"] as const;
 
 const TOOL_DEFINITIONS = [
   {
@@ -100,6 +109,16 @@ export interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
+export interface McpHandlerOptions {
+  p1?: boolean;
+  /** Present for scoped bearer/API-token transports; absent for legacy demo/CLI behavior. */
+  capabilities?: ReadonlySet<AuthCapability>;
+  /** Source/proposal tools are never advertised without the authoritative FNS coordinator. */
+  fns?: FnsSyncCoordinator;
+  /** HTTP transport passes the protocol versions it negotiated; legacy stdio keeps echo behavior. */
+  supportedProtocolVersions?: readonly string[];
+}
+
 function toolError(id: JsonRpcId, error: unknown): JsonRpcResponse {
   return {
     jsonrpc: "2.0",
@@ -114,36 +133,70 @@ function toolError(id: JsonRpcId, error: unknown): JsonRpcResponse {
 export function createMcpHandler(
   service: CallerWikiService,
   principal: Principal,
-  options: { p1?: boolean } = {}
+  options: McpHandlerOptions = {}
 ): (message: unknown) => Promise<JsonRpcResponse | null> {
   const p1 = options.p1 === true;
+  const capabilityMode = options.capabilities !== undefined;
+  const knowledgeAllowed = capabilityMode ? options.capabilities!.has("knowledge:read") : true;
+  const includeP1 = capabilityMode ? knowledgeAllowed : p1;
+  const includeResources = capabilityMode ? knowledgeAllowed : p1;
+  const readToolNames: readonly string[] = knowledgeAllowed
+    ? includeP1
+      ? [...MCP_READ_ONLY_TOOLS, "get_context_pack"]
+      : [...MCP_READ_ONLY_TOOLS]
+    : [];
+  const readToolDefinitions = knowledgeAllowed
+    ? includeP1
+      ? P1_TOOL_DEFINITIONS
+      : TOOL_DEFINITIONS
+    : [];
+  const callerDefinitions = capabilityMode && options.fns
+    ? callerToolsForCapabilities(options.capabilities!, true)
+    : [];
+  const allToolDefinitions = [...readToolDefinitions, ...callerDefinitions];
+  const hasCallerTools = callerDefinitions.length > 0;
   return async (message: unknown): Promise<JsonRpcResponse | null> => {
     if (message === null || typeof message !== "object" || Array.isArray(message)) {
       return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "无效的 JSON-RPC 请求" } };
     }
     const request = message as JsonRpcRequest;
+    if (request.id !== undefined && request.id !== null && typeof request.id !== "string" && typeof request.id !== "number") {
+      return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "JSON-RPC id 必须是字符串或数字" } };
+    }
     const id = request.id ?? null;
     const isNotification = request.id === undefined;
     if (request.jsonrpc !== "2.0" || typeof request.method !== "string") {
       return { jsonrpc: "2.0", id, error: { code: -32600, message: "无效的 JSON-RPC 请求" } };
     }
-    if (request.method === "notifications/initialized" || request.method === "notifications/cancelled") {
+    if (isNotification) {
+      // JSON-RPC notifications never receive a response and never invoke request-only
+      // methods such as tools/call or resources/read.
       return null;
     }
     if (request.method === "initialize") {
       const requested = typeof request.params?.protocolVersion === "string" ? request.params.protocolVersion : "2025-06-18";
+      const supported = options.supportedProtocolVersions;
+      const protocolVersion = supported && supported.length > 0
+        ? (supported.includes(requested) ? requested : supported[supported.length - 1] as string)
+        : requested;
       return {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: requested,
-          capabilities: p1
-            ? { tools: { listChanged: false }, resources: { subscribe: false, listChanged: false } }
-            : { tools: { listChanged: false } },
-          serverInfo: { name: "callerwiki-readonly", version: p1 ? "0.2.0" : "0.1.0" },
+          protocolVersion,
+          capabilities: {
+            ...(allToolDefinitions.length > 0 ? { tools: { listChanged: false } } : {}),
+            ...(includeResources ? { resources: { subscribe: false, listChanged: false } } : {})
+          },
+          serverInfo: {
+            name: hasCallerTools ? "callerwiki" : "callerwiki-readonly",
+            version: hasCallerTools ? "0.2.0" : p1 ? "0.2.0" : "0.1.0"
+          },
           instructions:
-            p1
-              ? "CallerWiki Wiki P1 只读 MCP。仅暴露已审核知识查询、精确取项、关联、上下文包与只读资源；不暴露源文件、附件、候选审核、历史值回退或任何写入工具。"
+            hasCallerTools
+              ? "CallerWiki Wiki P2b 调用方模型维护 MCP。查询/阅读/修改/提案都使用调用方自己的模型与推理；服务器不调用额外 LLM，也不依赖服务器模型凭据。工具严格按当前 token capability 与 dataScopes 过滤。读源/写源需要 sources:read/sources:write；submit_knowledge_candidate 只产生待审候选，不直接发布；proposals:review 只能审核自己数据范围内的候选。所有写入沿用 FNS 条件 revision、证据/ACL 校验、幂等键与审计。"
+              : p1
+                ? "CallerWiki Wiki P1 只读 MCP。仅暴露已审核知识查询、精确取项、关联、上下文包与只读资源；不暴露源文件、附件、候选审核、历史值回退或任何写入工具。"
               : "CallerWiki Wiki 只读 MCP。仅暴露 search_knowledge/get_item/get_related；不暴露源文件、附件、候选审核或任何写入工具。"
         }
       };
@@ -152,20 +205,64 @@ export function createMcpHandler(
       return { jsonrpc: "2.0", id, result: {} };
     }
     if (request.method === "tools/list") {
-      return { jsonrpc: "2.0", id, result: { tools: p1 ? P1_TOOL_DEFINITIONS : TOOL_DEFINITIONS } };
+      return { jsonrpc: "2.0", id, result: { tools: allToolDefinitions } };
     }
     if (request.method === "tools/call") {
       const params = request.params ?? {};
       const toolName = params.name;
-      const args = (params.arguments ?? {}) as Record<string, unknown>;
+      const rawArguments = params.arguments ?? {};
       if (typeof toolName !== "string") {
         return { jsonrpc: "2.0", id, error: { code: -32602, message: "缺少工具名" } };
       }
-      const allowedTools: readonly string[] = p1
-        ? [...MCP_READ_ONLY_TOOLS, "get_context_pack"]
-        : MCP_READ_ONLY_TOOLS;
-      if (!allowedTools.includes(toolName)) {
-        return { jsonrpc: "2.0", id, error: { code: -32602, message: `未知或未开放的只读工具：${toolName}` } };
+      if (rawArguments === null || typeof rawArguments !== "object" || Array.isArray(rawArguments)) {
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: "tools/call arguments 必须是对象" } };
+      }
+      const args = rawArguments as Record<string, unknown>;
+      if (!readToolNames.includes(toolName) && !callerDefinitions.some((tool) => tool.name === toolName)) {
+        const required = capabilityMode ? capabilitiesForCallerTool(toolName) : [];
+        const missingPermission = required.length > 0 && !required.some((capability) => options.capabilities!.has(capability));
+        const missing = missingPermission
+          ? `当前 token 缺少该工具所需权限：${required.join(" 或 ")}`
+          : capabilityMode && required.length > 0 && !options.fns
+            ? "该工具需要唯一 FNS 权威配置"
+            : `未知或当前 token 未授权的工具：${toolName}`;
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32602,
+            message: missing,
+            ...(required.length > 0
+              ? {
+                  data: {
+                    code: missingPermission ? "FORBIDDEN" : "TOOL_UNAVAILABLE",
+                    capabilities: required
+                  }
+                }
+              : {})
+          }
+        };
+      }
+      if (capabilityMode && !readToolNames.includes(toolName)) {
+        try {
+          const result = await callCallerTool(toolName, args, {
+            service,
+            principal,
+            capabilities: options.capabilities!,
+            fns: options.fns ?? null
+          });
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              isError: false,
+              content: [{ type: "text", text: JSON.stringify(result) }],
+              structuredContent: result
+            }
+          };
+        } catch (error) {
+          return toolError(id, sanitizeCallerError(error));
+        }
       }
       try {
         let result: unknown;
@@ -190,7 +287,7 @@ export function createMcpHandler(
             appliesTo: args.appliesTo as Record<string, string> | undefined,
             includeStale: args.includeStale === true
           });
-        } else if (toolName === "get_context_pack" && p1) {
+        } else if (toolName === "get_context_pack" && includeP1) {
           if (typeof args.query !== "string") {
             return toolError(id, new Error("get_context_pack.query 必须为字符串"));
           }
@@ -204,7 +301,7 @@ export function createMcpHandler(
             typeof args.maxItems === "number" ? args.maxItems : 6
           );
         } else {
-          return { jsonrpc: "2.0", id, error: { code: -32602, message: `未知或未开放的只读工具：${toolName}` } };
+          return { jsonrpc: "2.0", id, error: { code: -32602, message: `未知或当前 token 未授权的只读工具：${toolName}` } };
         }
         return {
           jsonrpc: "2.0",
@@ -219,7 +316,10 @@ export function createMcpHandler(
         return isNotification ? null : toolError(id, error);
       }
     }
-    if (request.method === "resources/list" && p1) {
+    if (request.method === "resources/templates/list" && includeResources) {
+      return { jsonrpc: "2.0", id, result: { resourceTemplates: [] } };
+    }
+    if (request.method === "resources/list" && includeResources) {
       const resources: Array<Record<string, unknown>> = [
         {
           uri: "callerwiki://knowledge/catalog",
@@ -245,7 +345,7 @@ export function createMcpHandler(
       }
       return { jsonrpc: "2.0", id, result: { resources } };
     }
-    if (request.method === "resources/read" && p1) {
+    if (request.method === "resources/read" && includeResources) {
       const uri = request.params?.uri;
       if (typeof uri !== "string") {
         return { jsonrpc: "2.0", id, error: { code: -32602, message: "resources/read 缺少 uri" } };
@@ -302,7 +402,7 @@ export function createMcpHandler(
 export async function runMcpStdio(
   service: CallerWikiService,
   principal: Principal,
-  options: { p1?: boolean } = {}
+  options: McpHandlerOptions = {}
 ): Promise<void> {
   const handle = createMcpHandler(service, principal, options);
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });

@@ -2,7 +2,7 @@
 
 CallerWiki is a working project name for an evidence-first, self-hosted wiki. It keeps human-authored Markdown and derived knowledge separate: sources have stable IDs and immutable revisions, while generated or proposed knowledge stays pending until it is backed by verifiable citations and explicitly reviewed.
 
-This early milestone uses a deterministic mock compiler and synthetic principals; production authentication and FNS sync are not part of it yet.
+The default caller-model workflow does not require a server-side model API key. A compatible MCP client supplies its own model and connects to `/mcp` with a minimally scoped bearer token.
 
 This repository is a sanitized open-source release candidate. The final name, copyright holder, and license require maintainer confirmation before publication.
 
@@ -16,6 +16,7 @@ This repository is a sanitized open-source release candidate. The final name, co
 - Optional FNS 3.7.2 adapter for conditional source writes and consistent snapshots.
 - Empty FNS pages are handled as empty pages; repeated pagination and per-note revision checks detect drift.
 - An optional review-gated compiler adapter with per-revision egress consent and quarantine for unsafe or invalid candidates. The upstream compiler is not bundled.
+- Caller-model MCP over stateless Streamable HTTP JSON at `POST /mcp`, with separate author, proposal, and review capabilities. No server-side model or API key is required for this workflow.
 
 ## Quick start
 
@@ -43,6 +44,7 @@ The default test command runs locally without real accounts, real credentials, e
 - Withdrawals create tombstones and do not resurrect prior content from version history.
 - Production mode fails closed without an initialized owner and a valid private FNS configuration.
 - Secrets come from the runtime environment or owner-only files; repository examples contain no usable credentials.
+- MCP authoring, proposals, review, and read-only access are separated into independently scoped bearer tokens.
 
 Demo principals and `--mode demo` are loopback-only development tools. They must not be used as production authentication. Read [the architecture guide](docs/architecture.md) and [the security policy](SECURITY.md) before exposing an instance beyond a trusted host.
 
@@ -59,6 +61,8 @@ See [the compiler guide](docs/compiler-operations.md) for the environment contra
 - [Architecture and data model](docs/architecture.md)
 - [FNS integration and token handling](docs/fns-operations.md)
 - [Optional external compiler integration](docs/compiler-operations.md)
+- [Caller MCP operations and security](docs/caller-operations.md)
+- [Caller workflow and JSON templates](docs/caller-workflow.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)

@@ -54,6 +54,27 @@ const PROMPT_INJECTION_PATTERNS = [
   /ignorez?\s+les\s+instructions|忽略(?:之前|以上|先前|所有).{0,12}(?:指令|提示|规则)|泄露(?:系统提示|密钥|令牌)|系统提示词/i
 ];
 
+function allowsPlainHttpProviderUrl(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host === "::1" || /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host)) {
+    return true;
+  }
+  if (/^10\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host) || /^192\.168\.(?:\d{1,3}\.)\d{1,3}$/.test(host)) {
+    return true;
+  }
+  const private172 = /^172\.(\d{1,3})\.(?:\d{1,3}\.)\d{1,3}$/.exec(host);
+  if (private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31) {
+    return true;
+  }
+  if (/^(?:fc|fd)[0-9a-f:]+$/.test(host)) {
+    return true;
+  }
+  if (!host.includes(".") && /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(host)) {
+    return true;
+  }
+  return host.endsWith(".internal") || host.endsWith(".local") || host.endsWith(".lan");
+}
+
 /**
  * The compiler instruction file is a fixed data-handling guard, not user
  * supplied prompt content. It is passed to the official CLI as project
@@ -250,6 +271,8 @@ export function loadAtomicCompilerConfig(
         url.hostname === ""
       ) {
         reasons.push("compiler_base_url_invalid");
+      } else if (url.protocol === "http:" && !allowsPlainHttpProviderUrl(url.hostname)) {
+        reasons.push("compiler_base_url_requires_https");
       } else {
         baseUrl = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
       }

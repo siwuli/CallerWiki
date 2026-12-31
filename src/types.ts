@@ -3,16 +3,25 @@ export type ItemKind = "fact" | "relation" | "manual";
 export type AppliesTo = Record<string, string>;
 export type CompilerEngine =
   | "deterministic-mock-v1"
-  | "atomicstrata-llm-wiki-compiler-1.8.0";
+  | "atomicstrata-llm-wiki-compiler-1.8.0"
+  | "caller-mcp-evidence-v1";
 
 export interface CompilerProvenance {
-  provider: "anthropic";
+  provider: "anthropic" | "external-caller";
   model: string;
-  upstreamVersion: "1.8.0";
+  upstreamVersion: "1.8.0" | null;
   slug: string;
   upstreamCandidateId: string;
   generatedAt: string | null;
   promptVersion: string | null;
+}
+
+export interface CallerProvenance {
+  source: "mcp-caller";
+  modelName: string | null;
+  submittedBy: string;
+  submittedAt: string;
+  idempotencyKeyHash: string;
 }
 
 export interface Principal {
@@ -111,6 +120,7 @@ export interface Candidate {
   simulated: boolean;
   engine: CompilerEngine;
   compilerProvenance?: CompilerProvenance;
+  callerProvenance?: CallerProvenance;
 }
 
 export interface KnowledgeItem {
@@ -134,6 +144,7 @@ export interface KnowledgeItem {
   simulated: boolean;
   engine: CompilerEngine;
   compilerProvenance?: CompilerProvenance;
+  callerProvenance?: CallerProvenance;
 }
 
 export interface ItemVersionRecord extends KnowledgeItem {
@@ -186,6 +197,7 @@ export interface PublicItem {
   simulated: boolean;
   engine: CompilerEngine;
   compilerProvenance?: CompilerProvenance;
+  callerProvenance?: CallerProvenance;
 }
 
 export interface WithdrawnTombstone {

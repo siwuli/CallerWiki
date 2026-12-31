@@ -2256,3 +2256,74 @@ input[type="radio"] {
     color: #111;
   }
 }
+
+.capability-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.capability-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-strong);
+  font-weight: 400;
+  text-align: left;
+}
+
+.capability-option input {
+  margin-top: 4px;
+  flex: 0 0 auto;
+}
+
+.capability-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.capability-copy small {
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.caller-workflow-steps {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 12px;
+  padding-left: 22px;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.code-snippet {
+  margin: 8px 0 14px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+#caller-mcp-workflow details {
+  margin-top: 8px;
+}
+
+#caller-mcp-workflow summary {
+  cursor: pointer;
+  color: var(--accent-ink);
+  font-weight: 600;
+}

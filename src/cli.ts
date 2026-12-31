@@ -4,6 +4,7 @@ import { CallerWikiError, ValidationError, toErrorPayload } from "./errors.ts";
 import { startHttpServer } from "./http-server.ts";
 import { startP1HttpServer } from "./http-p1.ts";
 import { runMcpStdio } from "./mcp.ts";
+import { CALLER_ACCESS_CAPABILITIES } from "./mcp-caller.ts";
 import { getDemoPrincipal } from "./principals.ts";
 import { CallerWikiService } from "./service.ts";
 import { FileStorageAdapter } from "./storage.ts";
@@ -437,10 +438,21 @@ export async function runCli(
         if (!context) {
           throw new CallerWikiError("UNAUTHENTICATED", "MCP token 无效、已撤销或其账户停用", 401);
         }
-        if (!context.capabilities.has("knowledge:read")) {
-          throw new CallerWikiError("FORBIDDEN", "MCP token 缺少 knowledge:read", 403);
+        const needsCallerFns = CALLER_ACCESS_CAPABILITIES.some((capability) => context.capabilities.has(capability));
+        if (!context.capabilities.has("knowledge:read") && !needsCallerFns) {
+          throw new CallerWikiError("FORBIDDEN", "MCP token 缺少可用的 MCP 能力（knowledge:read 或调用方作者/提案能力）", 403);
         }
-        await runMcpStdio(service, context.principal, { p1: true });
+        let fnsForMcp: FnsSyncCoordinator | undefined;
+        if (needsCallerFns) {
+          // A caller/author/reviewer stdio server is only enabled with the real
+          // authoritative FNS sync; demo principals never get source write tools.
+          fnsForMcp = openFnsCoordinator(service, env);
+        }
+        await runMcpStdio(service, context.principal, {
+          p1: true,
+          capabilities: context.capabilities,
+          ...(fnsForMcp ? { fns: fnsForMcp } : {})
+        });
       } else {
         const principal = requirePrincipal(flags);
         await runMcpStdio(service, principal, { p1 });

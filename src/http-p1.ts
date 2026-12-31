@@ -9,6 +9,8 @@ import {
 } from "./auth.ts";
 import { ForbiddenError, NotFoundError, CallerWikiError, ValidationError, toErrorPayload } from "./errors.ts";
 import type { FnsSyncCoordinator } from "./fns-sync.ts";
+import { mcpCapabilityCatalog } from "./mcp-caller.ts";
+import { handleMcpHttpRequest } from "./mcp-http.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { DEMO_PRINCIPALS, getDemoPrincipal } from "./principals.ts";
 import type { AttachmentBlob, HumanDocument, CallerWikiService } from "./service.ts";
@@ -491,6 +493,16 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     checkHost(request);
     auditRate(request, response);
 
+    if (url.pathname === "/mcp") {
+      await handleMcpHttpRequest(request, response, {
+        service,
+        auth: auth ?? null,
+        fns: fns ?? null,
+        allowedOrigins: [...allowedOrigins]
+      });
+      return;
+    }
+
     if (method === "GET" && url.pathname === "/") {
       sendHtml(response, 200, renderAppShell(mode));
       return;
@@ -611,6 +623,11 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
 
     if (method === "GET" && segments.length === 2 && segments[1] === "me") {
       sendJson(response, 200, publicContext(context));
+      return;
+    }
+
+    if (method === "GET" && segments.length === 3 && segments[1] === "mcp" && segments[2] === "info") {
+      sendJson(response, 200, mcpCapabilityCatalog());
       return;
     }
 

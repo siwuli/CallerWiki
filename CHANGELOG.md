@@ -6,3 +6,4 @@ This history records one coherent development milestone per commit. Dates and au
 2. Added owner authentication, hashed bearer tokens, the responsive web UI, and optional FNS 3.7.2 sync with conditional source writes.
 3. Fixed FNS pagination handling for empty pages and strengthened double-read consistency checks.
 4. Added the optional, review-gated compiler adapter with explicit per-revision egress consent and unsafe-candidate quarantine; the upstream runtime remains externally supplied.
+5. Added caller-model Streamable HTTP MCP for authoring, proposals, and independent review, plus client setup documentation.

@@ -707,6 +707,7 @@ export class CallerWikiService {
           withdrawnAt: now,
           withdrawalReason: reason,
           ...(current.compilerProvenance ? { compilerProvenance: current.compilerProvenance } : {}),
+          ...(current.callerProvenance ? { callerProvenance: current.callerProvenance } : {}),
           simulated: current.simulated,
           engine: current.engine
         };
@@ -1131,6 +1132,7 @@ export class CallerWikiService {
           publishedAt: currentItem?.publishedAt ?? now,
           updatedAt: now,
           ...(candidate.compilerProvenance ? { compilerProvenance: candidate.compilerProvenance } : {}),
+          ...(candidate.callerProvenance ? { callerProvenance: candidate.callerProvenance } : {}),
           simulated: candidate.simulated,
           engine: candidate.engine
         };
@@ -1155,6 +1157,7 @@ export class CallerWikiService {
           withdrawnAt: now,
           withdrawalReason: reason?.trim() || "源版本变更后锚点缺失，审核通过撤回候选",
           ...(base.compilerProvenance ? { compilerProvenance: base.compilerProvenance } : {}),
+          ...(base.callerProvenance ? { callerProvenance: base.callerProvenance } : {}),
           simulated: base.simulated,
           engine: base.engine
         };
@@ -1249,6 +1252,7 @@ export class CallerWikiService {
         withdrawnAt: now,
         withdrawalReason: reason.trim(),
         ...(item.compilerProvenance ? { compilerProvenance: item.compilerProvenance } : {}),
+        ...(item.callerProvenance ? { callerProvenance: item.callerProvenance } : {}),
         simulated: item.simulated,
         engine: item.engine
       };
@@ -1331,6 +1335,7 @@ export class CallerWikiService {
       ...(item.fromKey ? { fromKey: item.fromKey } : {}),
       ...(item.toKey ? { toKey: item.toKey } : {}),
       ...(item.compilerProvenance ? { compilerProvenance: item.compilerProvenance } : {}),
+      ...(item.callerProvenance ? { callerProvenance: item.callerProvenance } : {}),
       simulated: item.simulated,
       engine: item.engine
     };
