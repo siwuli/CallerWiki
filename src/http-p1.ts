@@ -7,12 +7,28 @@ import {
   type AuthCapability,
   type AuthContext
 } from "./auth.ts";
-import { ForbiddenError, NotFoundError, CallerWikiError, ValidationError, toErrorPayload } from "./errors.ts";
+import { ForbiddenError, NotFoundError, RateLimitError, CallerWikiError, ValidationError, toErrorPayload } from "./errors.ts";
 import type { FnsSyncCoordinator } from "./fns-sync.ts";
+import {
+  TrustedProxySet,
+  assertAllowedHost,
+  assertSafeForwardedHeaders,
+  assertSafeRequestFraming,
+  canonicalOriginForRequest,
+  enforceRequestOrigin,
+  parseAllowedHosts,
+  parseAllowedOrigins,
+  parsePublicOrigin,
+  readCookieValue,
+  resolveClientAddress,
+  secureCookieName
+} from "./http-security.ts";
 import { mcpCapabilityCatalog } from "./mcp-caller.ts";
 import { handleMcpHttpRequest } from "./mcp-http.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { DEMO_PRINCIPALS, getDemoPrincipal } from "./principals.ts";
+import { AttemptLimiter } from "./rate-limit.ts";
+import { safeErrorLog } from "./redact.ts";
 import type { AttachmentBlob, HumanDocument, CallerWikiService } from "./service.ts";
 import type { AppliesTo, Principal, SourceSnapshot } from "./types.ts";
 import { APP_CSS, APP_JS, VERIFY_CSS, VERIFY_JS } from "./web-assets.ts";
@@ -25,7 +41,6 @@ import { CALLERWIKI_SERVICE_NAME, CALLERWIKI_VERSION } from "./version.ts";
 const MAX_BODY_BYTES = 1_048_576;
 const MAX_URL_LENGTH = 2_048;
 const PREVIEW_TEXT_LIMIT = 64 * 1024;
-const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 export type P1Mode = "production" | "demo";
 
@@ -38,41 +53,21 @@ export interface P1HttpOptions {
   allowedOrigins?: string[];
   secureCookies?: boolean;
   allowNonLoopback?: boolean;
-}
-
-interface RateWindow {
-  count: number;
-  resetAt: number;
+  /**
+   * Raw comma-separated IP/CIDR list from CALLERWIKI_TRUSTED_PROXIES. Forwarding
+   * headers are consulted only for peers in this set; parsing is fail-closed.
+   */
+  trustedProxies?: string | readonly string[];
+  /**
+   * Explicit canonical HTTPS origin from CALLERWIKI_PUBLIC_ORIGIN. When present,
+   * Host/Origin/CSRF/cookie policy is anchored to this value, not to
+   * request-controlled headers.
+   */
+  publicOrigin?: string;
 }
 
 function nowIso(): string {
   return new Date().toISOString();
-}
-
-function cookieValue(header: string | undefined, name: string): string | null {
-  if (!header) {
-    return null;
-  }
-  for (const part of header.split(";")) {
-    const separator = part.indexOf("=");
-    if (separator > 0 && part.slice(0, separator).trim() === name) {
-      try {
-        return decodeURIComponent(part.slice(separator + 1).trim());
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
-}
-
-function hostnameOf(hostHeader: string): string {
-  const value = hostHeader.trim().toLowerCase();
-  if (value.startsWith("[")) {
-    const end = value.indexOf("]");
-    return end >= 0 ? value.slice(1, end) : value;
-  }
-  return value.split(":")[0] ?? value;
 }
 
 function decodeSegments(pathname: string): string[] {
@@ -199,10 +194,6 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
   const auth = options.auth;
   const fns = options.fns;
   const compiler = options.compiler ?? new AtomicCompileCoordinator(service, null, [], { mode });
-  const secureCookies = options.secureCookies === true;
-  const allowedHosts = new Set((options.allowedHosts ?? []).map((value) => value.toLowerCase()));
-  const allowedOrigins = new Set((options.allowedOrigins ?? []).map((value) => value.replace(/\/+$/, "").toLowerCase()));
-  const rateWindows = new Map<string, RateWindow>();
   if (mode === "production" && !auth) {
     throw new CallerWikiError("AUTH_NOT_CONFIGURED", "生产 HTTP 服务缺少认证配置，拒绝启动", 503);
   }
@@ -210,15 +201,51 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     throw new CallerWikiError("FNS_NOT_CONFIGURED", "生产 HTTP 服务缺少唯一 FNS 权威来源，拒绝降级为第二可写数据源", 503);
   }
 
+  const trustedProxies = TrustedProxySet.parse(options.trustedProxies);
+  const publicOrigin = options.publicOrigin ? parsePublicOrigin(options.publicOrigin) : null;
+  const hostPolicy = parseAllowedHosts(options.allowedHosts);
+  const allowedOrigins = parseAllowedOrigins(options.allowedOrigins, { publicHttps: Boolean(publicOrigin) });
+  if (publicOrigin) {
+    if (trustedProxies.size === 0) {
+      throw new CallerWikiError(
+        "PUBLIC_PROXY_CONFIG_INVALID",
+        "公网 origin 必须显式配置可信反代 IP/CIDR（CALLERWIKI_TRUSTED_PROXIES）",
+        503
+      );
+    }
+    if (options.secureCookies !== true) {
+      throw new CallerWikiError("PUBLIC_COOKIE_CONFIG_INVALID", "公网 HTTPS origin 必须启用安全 Cookie（CALLERWIKI_SECURE_COOKIES=1）", 503);
+    }
+    if (!hostPolicy.hostnames.has(publicOrigin.hostname)) {
+      throw new CallerWikiError("PUBLIC_ORIGIN_NOT_ALLOWED", "CALLERWIKI_ALLOWED_HOSTS 必须显式包含规范公网 Host", 503);
+    }
+    if (!allowedOrigins.has(publicOrigin.origin)) {
+      throw new CallerWikiError("PUBLIC_ORIGIN_NOT_ALLOWED", "CALLERWIKI_ALLOWED_ORIGINS 必须显式包含规范公网 Origin", 503);
+    }
+  } else if (trustedProxies.size > 0) {
+    throw new CallerWikiError(
+      "PUBLIC_PROXY_CONFIG_INVALID",
+      "配置 CALLERWIKI_TRUSTED_PROXIES 时也必须配置 CALLERWIKI_PUBLIC_ORIGIN，不能只信任转发头而不锚定 HTTPS 来源",
+      503
+    );
+  }
+  const secureCookies = publicOrigin ? true : options.secureCookies === true;
+  const sessionCookieName = secureCookieName(secureCookies, SESSION_COOKIE);
+  const requestLimiter = new AttemptLimiter({ maxEntries: 20_000, clearOnSuccess: false });
+
   const securityHeaders = (contentType: string): Record<string, string> => {
     const headers: Record<string, string> = {
       "content-type": contentType,
       "cache-control": "no-store",
+      pragma: "no-cache",
       "x-content-type-options": "nosniff",
       "x-frame-options": "DENY",
       "referrer-policy": "no-referrer",
       "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=()",
+      "x-permitted-cross-domain-policies": "none",
+      "cross-origin-opener-policy": "same-origin",
       "cross-origin-resource-policy": "same-origin",
+      "origin-agent-cluster": "?1",
       "content-security-policy":
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     };
@@ -246,9 +273,14 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     response.writeHead(status, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
+      pragma: "no-cache",
       "x-content-type-options": "nosniff",
       "x-frame-options": mode === "demo" ? "SAMEORIGIN" : "DENY",
       "referrer-policy": "no-referrer",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=()",
+      "x-permitted-cross-domain-policies": "none",
+      "cross-origin-opener-policy": "same-origin",
+      "cross-origin-resource-policy": "same-origin",
       "content-security-policy": contentSecurityPolicy,
       ...(secureCookies ? { "strict-transport-security": "max-age=31536000; includeSubDomains" } : {})
     });
@@ -263,14 +295,16 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
   };
 
   const readJsonBody = async (request: http.IncomingMessage): Promise<Record<string, unknown>> => {
-    const contentType = (request.headers["content-type"] ?? "").toLowerCase();
-    if (isSessionMutation(request.method ?? "GET") && !contentType.includes("application/json")) {
+    const rawContentType = request.headers["content-type"];
+    const contentType =
+      typeof rawContentType === "string" ? rawContentType.split(";")[0]!.trim().toLowerCase() : "";
+    if (
+      isSessionMutation(request.method ?? "GET") &&
+      (contentType !== "application/json" || (typeof rawContentType === "string" && rawContentType.includes(",")))
+    ) {
       throw new CallerWikiError("UNSUPPORTED_MEDIA_TYPE", "请求必须使用 application/json", 415);
     }
-    const declared = Number(request.headers["content-length"] ?? "0");
-    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-      throw new CallerWikiError("PAYLOAD_TOO_LARGE", "请求体超过 1 MiB 限制", 413);
-    }
+    assertSafeRequestFraming(request, MAX_BODY_BYTES);
     const chunks: Buffer[] = [];
     let total = 0;
     for await (const chunk of request) {
@@ -319,7 +353,7 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       }
       return context;
     }
-    const session = cookieValue(request.headers.cookie, SESSION_COOKIE);
+    const session = readCookieValue(request.headers.cookie, sessionCookieName);
     const context = session ? await auth!.authenticateSession(session) : null;
     if (!context) {
       throw new CallerWikiError("UNAUTHENTICATED", "需要有效的本地会话或只读 API token", 401);
@@ -354,19 +388,14 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     if (!isSessionMutation(request.method ?? "GET") || mode === "demo") {
       return;
     }
-    const origin = request.headers.origin;
-    const host = request.headers.host ?? "";
-    const sameOrigin = `${request.socket.encrypted ? "https" : "http"}://${host}`.toLowerCase();
-    if (isSessionMutation(request.method ?? "GET") && context.kind === "session") {
-      if (!origin || (!allowedOrigins.has(origin.replace(/\/+$/, "").toLowerCase()) && origin.replace(/\/+$/, "").toLowerCase() !== sameOrigin)) {
-        throw new ForbiddenError("Origin 校验失败；会话写入必须来自同一已允许来源");
-      }
-    } else if (origin) {
-      const normalized = origin.replace(/\/+$/, "").toLowerCase();
-      if (!allowedOrigins.has(normalized) && normalized !== sameOrigin) {
-        throw new ForbiddenError("Origin 不在允许来源中");
-      }
-    }
+    enforceRequestOrigin(request, {
+      canonicalOrigin: canonicalOriginForRequest(request, publicOrigin),
+      allowedOrigins,
+      // Session mutations are CSRF-sensitive and must carry a browser Origin
+      // (or same-origin Referer). Bearer/token clients are not ambient-auth and
+      // remain usable without Origin, but any Origin they send is still checked.
+      requireOrigin: context.kind === "session"
+    });
   };
 
   const enforceMutation = (request: http.IncomingMessage, context: AuthContext): void => {
@@ -381,33 +410,30 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
   };
 
   const auditRate = (request: http.IncomingMessage, response: http.ServerResponse): void => {
-    const now = Date.now();
-    const address = request.socket.remoteAddress ?? "unknown";
-    const entry = rateWindows.get(address);
-    if (!entry || now >= entry.resetAt) {
-      rateWindows.set(address, { count: 1, resetAt: now + 60_000 });
-      return;
+    const client = resolveClientAddress(request, trustedProxies);
+    const lease = requestLimiter.begin(`request:${client}`, {
+      maxFailures: 900,
+      windowMs: 60_000,
+      blockMs: 60_000
+    });
+    if (!lease.allowed) {
+      response.setHeader("retry-after", String(lease.retryAfterSeconds));
+      throw new RateLimitError("RATE_LIMITED", "请求过于频繁", lease.retryAfterSeconds);
     }
-    entry.count += 1;
-    if (entry.count > 900) {
-      response.setHeader("retry-after", String(Math.max(1, Math.ceil((entry.resetAt - now) / 1000))));
-      throw new CallerWikiError("RATE_LIMITED", "请求过于频繁", 429);
-    }
+    lease.finish(false);
   };
 
   const checkHost = (request: http.IncomingMessage): void => {
     if (mode !== "production") {
       return;
     }
-    const hostHeader = request.headers.host;
-    if (typeof hostHeader !== "string" || hostHeader.length === 0 || hostHeader.length > 255) {
-      throw new CallerWikiError("HOST_NOT_ALLOWED", "Host 头无效", 421);
-    }
-    const hostname = hostnameOf(hostHeader);
-    if (LOOPBACK_HOSTNAMES.has(hostname) || allowedHosts.has(hostHeader.toLowerCase()) || allowedHosts.has(hostname)) {
-      return;
-    }
-    throw new CallerWikiError("HOST_NOT_ALLOWED", "Host 不在允许的本地部署列表中", 421);
+    const scheme: "http" | "https" = publicOrigin
+      ? "https"
+      : (request.socket as { encrypted?: boolean }).encrypted === true
+        ? "https"
+        : "http";
+    assertAllowedHost(request, hostPolicy, scheme);
+    assertSafeForwardedHeaders(request, trustedProxies, publicOrigin);
   };
 
   const allAccessibleSummaries = async (principal: Principal) => service.listDocs(principal);
@@ -485,6 +511,7 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
   };
 
   const handle = async (request: http.IncomingMessage, response: http.ServerResponse): Promise<void> => {
+    assertSafeRequestFraming(request, MAX_BODY_BYTES);
     if ((request.url ?? "/").length > MAX_URL_LENGTH) {
       throw new CallerWikiError("URL_TOO_LONG", "请求 URL 超过 2048 字符限制", 414);
     }
@@ -499,7 +526,8 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
         service,
         auth: auth ?? null,
         fns: fns ?? null,
-        allowedOrigins: [...allowedOrigins]
+        allowedOrigins: [...allowedOrigins],
+        canonicalOrigin: canonicalOriginForRequest(request, publicOrigin)
       });
       return;
     }
@@ -630,20 +658,21 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       if (mode === "demo") {
         throw new CallerWikiError("DEMO_MODE_ONLY", "演示模式使用 loopback 虚构身份，不使用本地密码登录", 400);
       }
-      const origin = request.headers.origin;
-      if (origin) {
-        const sameOrigin = `${request.socket.encrypted ? "https" : "http"}://${request.headers.host ?? ""}`.toLowerCase();
-        const normalized = origin.replace(/\/+$/, "").toLowerCase();
-        if (!allowedOrigins.has(normalized) && normalized !== sameOrigin) {
-          throw new ForbiddenError("Origin 不在允许来源中");
-        }
-      }
+      enforceRequestOrigin(request, {
+        canonicalOrigin: canonicalOriginForRequest(request, publicOrigin),
+        allowedOrigins,
+        requireOrigin: true
+      });
       const body = await readJsonBody(request);
       if (typeof body.username !== "string" || typeof body.password !== "string") {
         throw new ValidationError("登录需要 username 与 password 字符串");
       }
-      const result = await auth!.login(body.username, body.password, request.socket.remoteAddress ?? "unknown");
-      const cookie = `${SESSION_COOKIE}=${result.sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${result.maxAgeSeconds}${
+      const result = await auth!.login(
+        body.username,
+        body.password,
+        resolveClientAddress(request, trustedProxies)
+      );
+      const cookie = `${sessionCookieName}=${result.sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${result.maxAgeSeconds}; Priority=High${
         secureCookies ? "; Secure" : ""
       }`;
       sendJson(
@@ -667,7 +696,7 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     if (method === "POST" && url.pathname === "/api/auth/logout") {
       requireCapability(context, "knowledge:read");
       if (context.kind === "session") {
-        const session = cookieValue(request.headers.cookie, SESSION_COOKIE);
+        const session = readCookieValue(request.headers.cookie, sessionCookieName);
         if (session) {
           await auth!.revokeSession(session);
         }
@@ -677,7 +706,9 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
         200,
         { ok: true },
         {
-          "set-cookie": `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureCookies ? "; Secure" : ""}`
+          "set-cookie": `${sessionCookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Priority=High${
+            secureCookies ? "; Secure" : ""
+          }`
         }
       );
       return;
@@ -1083,7 +1114,14 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     throw new NotFoundError("接口不存在");
   };
 
-  return http.createServer((request, response) => {
+  const requestTimeoutMs = Math.max(30_000, options.compiler?.requestTimeoutMs ?? 30_000);
+  return http.createServer({
+    maxHeaderSize: 16 * 1024,
+    headersTimeout: 10_000,
+    requestTimeout: requestTimeoutMs,
+    keepAliveTimeout: 5_000,
+    maxRequestsPerSocket: 1_000
+  }, (request, response) => {
     void handle(request, response).catch((error: unknown) => {
       const status = error instanceof CallerWikiError ? error.httpStatus : 500;
       const payload =
@@ -1092,7 +1130,13 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
           : { error: { code: "INTERNAL_ERROR", message: "服务内部错误" } };
       if (!(error instanceof CallerWikiError)) {
         // Never log tokens, cookies, request bodies or upstream credentials.
-        process.stderr.write(`[callerwiki-p1] internal_error=${error instanceof Error ? error.name : typeof error}\n`);
+        process.stderr.write(safeErrorLog("callerwiki-p1", error));
+      }
+      if (status === 413 || status === 414 || status === 431) {
+        response.setHeader("connection", "close");
+      }
+      if (error instanceof RateLimitError) {
+        response.setHeader("retry-after", String(error.retryAfterSeconds));
       }
       if (!response.headersSent) {
         sendJson(response, status, payload);

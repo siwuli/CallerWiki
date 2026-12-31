@@ -9,6 +9,7 @@ import { getDemoPrincipal } from "./principals.ts";
 import { CallerWikiService } from "./service.ts";
 import { FileStorageAdapter } from "./storage.ts";
 import { AuthService, readBootstrapPassword } from "./auth.ts";
+import { redactSensitiveText, redactSensitiveValue } from "./redact.ts";
 import { FnsClient, fnsConfigFromEnv, validateFnsConfig } from "./fns-client.ts";
 import { FnsFixture } from "./fns-fixture.ts";
 import { FnsSyncCoordinator } from "./fns-sync.ts";
@@ -368,7 +369,9 @@ export async function runCli(
         secureCookies: env.CALLERWIKI_SECURE_COOKIES === "1",
         allowNonLoopback: env.CALLERWIKI_ALLOW_NON_LOOPBACK === "1",
         allowedHosts: csvFlag(env.CALLERWIKI_ALLOWED_HOSTS),
-        allowedOrigins: csvFlag(env.CALLERWIKI_ALLOWED_ORIGINS)
+        allowedOrigins: csvFlag(env.CALLERWIKI_ALLOWED_ORIGINS),
+        trustedProxies: env.CALLERWIKI_TRUSTED_PROXIES,
+        publicOrigin: env.CALLERWIKI_PUBLIC_ORIGIN
       });
       io.stdout.write(`CallerWiki P1 服务已启动（${mode}）：${started.url}\n`);
       return 0;
@@ -463,9 +466,9 @@ export async function runCli(
     return 2;
   } catch (error) {
     const payload = toErrorPayload(error);
-    io.stderr.write(`[callerwiki] ${payload.code}: ${payload.message}\n`);
+    io.stderr.write(`[callerwiki] ${payload.code}: ${redactSensitiveText(payload.message)}\n`);
     if (error instanceof CallerWikiError && error.details) {
-      io.stderr.write(`${JSON.stringify(error.details, null, 2)}\n`);
+      io.stderr.write(`${JSON.stringify(redactSensitiveValue(error.details), null, 2)}\n`);
     }
     return 1;
   }

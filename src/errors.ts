@@ -36,6 +36,15 @@ export class ValidationError extends CallerWikiError {
   }
 }
 
+export class RateLimitError extends CallerWikiError {
+  retryAfterSeconds: number;
+
+  constructor(code: string, message: string, retryAfterSeconds: number) {
+    super(code, message, 429);
+    this.retryAfterSeconds = Math.max(1, Math.ceil(retryAfterSeconds));
+  }
+}
+
 export class OptimisticLockError extends ConflictError {
   expectedRevision: number | null;
   actualRevision: number;
@@ -56,8 +65,8 @@ export function toErrorPayload(error: unknown): { code: string; message: string;
   if (error instanceof CallerWikiError) {
     return { code: error.code, message: error.message, details: error.details };
   }
-  if (error instanceof Error) {
-    return { code: "INTERNAL_ERROR", message: error.message };
-  }
-  return { code: "INTERNAL_ERROR", message: String(error) };
+  // Unexpected exceptions can include credentials, file paths, upstream
+  // payloads, or source content. Callers may log a low-cardinality error name
+  // server-side, but the public response must stay fixed and non-reflective.
+  return { code: "INTERNAL_ERROR", message: "服务内部错误" };
 }

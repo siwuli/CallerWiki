@@ -1,7 +1,12 @@
 import type http from "node:http";
 import type { AuthContext, AuthService } from "./auth.ts";
-import { CallerWikiError } from "./errors.ts";
+import { ForbiddenError, CallerWikiError } from "./errors.ts";
 import type { FnsSyncCoordinator } from "./fns-sync.ts";
+import {
+  assertSafeRequestFraming,
+  enforceRequestOrigin,
+  normalizeOrigin
+} from "./http-security.ts";
 import {
   MCP_HTTP_PROTOCOL_VERSIONS,
   createMcpHandler
@@ -17,10 +22,7 @@ export interface McpHttpOptions {
   auth: AuthService | null;
   fns: FnsSyncCoordinator | null;
   allowedOrigins?: readonly string[];
-}
-
-function lowerOrigin(value: string): string {
-  return value.replace(/\/+$/, "").toLowerCase();
+  canonicalOrigin?: string;
 }
 
 function sendJsonRpc(
@@ -33,8 +35,12 @@ function sendJsonRpc(
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
+    pragma: "no-cache",
     "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
     "referrer-policy": "no-referrer",
+    "x-permitted-cross-domain-policies": "none",
+    "cross-origin-opener-policy": "same-origin",
     "cross-origin-resource-policy": "same-origin",
     "content-length": Buffer.byteLength(body),
     ...extraHeaders
@@ -72,10 +78,7 @@ function unauthorized(response: http.ServerResponse): void {
 }
 
 async function readMcpBody(request: http.IncomingMessage): Promise<string> {
-  const declared = Number(request.headers["content-length"] ?? "0");
-  if (Number.isFinite(declared) && declared > MCP_HTTP_MAX_BODY_BYTES) {
-    throw new CallerWikiError("PAYLOAD_TOO_LARGE", "MCP 请求体超过 1 MiB 限制", 413);
-  }
+  assertSafeRequestFraming(request, MCP_HTTP_MAX_BODY_BYTES);
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of request) {
@@ -140,6 +143,16 @@ export async function handleMcpHttpRequest(
       );
       return;
     }
+    try {
+      assertSafeRequestFraming(request, MCP_HTTP_MAX_BODY_BYTES);
+    } catch (error) {
+      if (error instanceof CallerWikiError) {
+        sendError(response, error.httpStatus, -32600, error.message, null, {}, { code: error.code });
+      } else {
+        sendError(response, 400, -32600, "MCP 请求边界无效");
+      }
+      return;
+    }
     let url: URL;
     try {
       url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -160,10 +173,19 @@ export async function handleMcpHttpRequest(
 
     const origin = request.headers.origin;
     if (origin !== undefined) {
-      const host = request.headers.host ?? "";
-      const sameOrigin = `${request.socket.encrypted ? "https" : "http"}://${host}`;
-      const origins = new Set((options.allowedOrigins ?? []).map(lowerOrigin));
-      if (typeof origin !== "string" || (lowerOrigin(origin) !== lowerOrigin(sameOrigin) && !origins.has(lowerOrigin(origin)))) {
+      try {
+        const canonical =
+          options.canonicalOrigin ??
+          `${(request.socket as { encrypted?: boolean }).encrypted === true ? "https" : "http"}://${request.headers.host ?? ""}`;
+        enforceRequestOrigin(request, {
+          canonicalOrigin: normalizeOrigin(canonical),
+          allowedOrigins: new Set((options.allowedOrigins ?? []).map((value) => normalizeOrigin(value))),
+          requireOrigin: false
+        });
+      } catch (error) {
+        if (!(error instanceof ForbiddenError) && !(error instanceof CallerWikiError)) {
+          throw error;
+        }
         sendError(response, 403, -32003, "MCP Origin 不在允许来源中", null, {}, { code: "ORIGIN_NOT_ALLOWED" });
         return;
       }
@@ -174,8 +196,9 @@ export async function handleMcpHttpRequest(
       sendError(response, 406, -32600, "MCP 只返回 application/json；请接受 application/json", null, {}, { code: "NOT_ACCEPTABLE" });
       return;
     }
-    const contentType = (headerValue(request.headers["content-type"]) ?? "").toLowerCase();
-    if (!contentType.includes("application/json")) {
+    const rawContentType = headerValue(request.headers["content-type"]) ?? "";
+    const contentType = rawContentType.split(";")[0]!.trim().toLowerCase();
+    if (contentType !== "application/json" || rawContentType.includes(",")) {
       sendError(response, 415, -32600, "MCP 请求必须使用 application/json", null, {}, { code: "UNSUPPORTED_MEDIA_TYPE" });
       return;
     }
@@ -265,4 +288,3 @@ export async function handleMcpHttpRequest(
     }
   }
 }
-
