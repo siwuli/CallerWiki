@@ -539,7 +539,7 @@ test("Folder Explorer empty nested folder persists in .callerwiki-state after a 
   }
 });
 
-test("Folder Explorer UI contract: real explorer controls, persisted expansion, touch-safe menus and no graph surface", () => {
+test("Folder Explorer UI contract: real explorer controls, persisted expansion, touch-safe menus and lazy graph entry", () => {
   const appJs = fs.readFileSync(new URL("../assets/app.js", import.meta.url), "utf8");
   const appCss = fs.readFileSync(new URL("../assets/app.css", import.meta.url), "utf8");
   for (const required of [
@@ -576,8 +576,13 @@ test("Folder Explorer UI contract: real explorer controls, persisted expansion, 
   assert.equal(appJs.includes("/api/graph"), false);
   assert.equal(appJs.includes("graph-view"), false);
   assert.equal(appJs.includes("知识图谱"), false);
-  assert.equal(appJs.includes("图谱"), false);
   assert.equal(appCss.includes("graph-"), false);
+  assert.match(appJs, /async function renderGraph/);
+  assert.match(appJs, /import\("\.\/graph\.js"\)/);
+  assert.match(appJs, /data-nav="graph" href="#\/graph"/);
+  const primaryNav = appJs.match(/<nav class="primary-nav"[\s\S]*?<\/nav>/)?.[0] ?? "";
+  assert.match(primaryNav, /data-nav="library"[\s\S]*data-nav="ai"[\s\S]*data-nav="graph"/);
+  assert.doesNotMatch(primaryNav, /id="sidebar-tree"/);
 });
 
 test("FNS client sends explicit 3.7.2 path hashes for note rename", async () => {

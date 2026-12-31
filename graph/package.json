@@ -1,0 +1,19 @@
+{
+  "name": "callerwiki-wiki-graph-assets",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Build-only source for the self-hosted CallerWiki Wiki browser graph assets",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node check.mjs"
+  },
+  "dependencies": {
+    "graphology": "0.26.0",
+    "graphology-layout-forceatlas2": "0.10.1",
+    "sigma": "4.1.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

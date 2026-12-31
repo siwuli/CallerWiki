@@ -28,6 +28,8 @@
     oldRevision: null,
     route: null,
     routeToken: 0,
+    graphHandle: null,
+    graphToken: 0,
     favoriteIds: [],
     recentIds: [],
     folderTree: null,
@@ -117,6 +119,20 @@
     } else {
       location.hash = target;
     }
+  }
+
+  function disposeGraph() {
+    state.graphToken += 1;
+    const handle = state.graphHandle;
+    state.graphHandle = null;
+    if (handle) {
+      try {
+        handle.dispose();
+      } catch {
+        // Route cleanup must continue even if a renderer is already gone.
+      }
+    }
+    document.body.classList.remove("graph-mode");
   }
 
   async function api(path, options = {}) {
@@ -699,14 +715,20 @@
       </header>
       <div class="workspace">
         <aside class="sidebar" id="sidebar" aria-label="知识空间导航">
+          <nav class="primary-nav" aria-label="知识空间一级入口">
+            <div class="side-heading">知识空间</div>
+            <a class="side-link" data-nav="library" href="#/library"><span>⌂ 文档</span><span class="count" id="doc-count">0</span></a>
+            <a class="side-link" data-nav="ai" href="#/ai"><span>✦ AI知识</span></a>
+            <a class="side-link" data-nav="graph" href="#/graph"><span>◈ 图谱</span></a>
+          </nav>
+          <div class="sidebar-scroll" id="sidebar-scroll">
           <section class="side-section explorer-section">
             <div class="side-heading-row">
-              <div class="side-heading">文档</div>
+              <div class="side-heading">文档树</div>
               <div class="side-heading-actions">
                 ${hasCapability("docs:write") ? `<button type="button" class="explorer-icon-button" id="explorer-new-folder" aria-label="新建文件夹" title="新建文件夹">${icon("folderPlus")}</button>` : ""}
               </div>
             </div>
-            <a class="side-link" data-nav="library" href="#/library"><span>⌂ 文档</span><span class="count" id="doc-count">0</span></a>
             <div class="explorer-tools">
               <label class="explorer-search-box">${icon("search")}<span class="sr-only">筛选文件夹与文档</span><input id="explorer-search" type="search" placeholder="筛选" autocomplete="off" spellcheck="false" /></label>
               <label class="explorer-sort-box"><span class="sr-only">排序方式</span><select id="explorer-sort" aria-label="排序方式"><option value="name-asc">名称 A–Z</option><option value="name-desc">名称 Z–A</option><option value="updated">最近更新</option></select></label>
@@ -722,13 +744,13 @@
             <div class="side-heading">最近</div>
             <div id="sidebar-recent"></div>
           </section>
-          <section class="side-section">
-            <div class="side-heading">工作台</div>
-            <a class="side-link" data-nav="search" href="#/search"><span>⌕ 搜索</span></a>
-            <a class="side-link" data-nav="ai" href="#/ai"><span>✦ AI知识</span></a>
-            <a class="side-link" data-nav="inbox" href="#/inbox"><span>◫ 收件</span></a>
-            <a class="side-link" data-nav="maintenance" href="#/maintenance"><span>⌁ 维护</span></a>
-          </section>
+            <section class="side-section">
+              <div class="side-heading">工作台</div>
+              <a class="side-link" data-nav="search" href="#/search"><span>⌕ 搜索</span></a>
+              <a class="side-link" data-nav="inbox" href="#/inbox"><span>◫ 收件</span></a>
+              <a class="side-link" data-nav="maintenance" href="#/maintenance"><span>⌁ 维护</span></a>
+            </section>
+          </div>
           <div class="side-foot" id="side-user"></div>
         </aside>
         <main class="main" id="main" tabindex="-1"><div class="loading-state">正在打开知识库…</div></main>
@@ -739,8 +761,7 @@
         <a data-nav="library" href="#/library"><span aria-hidden="true">▤</span><span>文档</span></a>
         <a data-nav="search" href="#/search"><span aria-hidden="true">⌕</span><span>搜索</span></a>
         <a data-nav="ai" href="#/ai"><span aria-hidden="true">✦</span><span>AI知识</span></a>
-        <a data-nav="inbox" href="#/inbox"><span aria-hidden="true">◫</span><span>收件</span></a>
-        <a data-nav="maintenance" href="#/maintenance"><span aria-hidden="true">⌁</span><span>维护</span></a>
+        <a data-nav="graph" href="#/graph"><span aria-hidden="true">◈</span><span>图谱</span></a>
       </nav>`;
     setTheme(storeGet("callerwiki.theme", "light"));
     $("#explorer-sort").value = state.explorerSort;
@@ -770,6 +791,22 @@
       renderSidebar();
     });
     $("#explorer-new-folder")?.addEventListener("click", () => openNewFolderDialog(""));
+    $("#main").addEventListener("click", (event) => {
+      if (!(event.target instanceof Element) || !state.graphHandle) return;
+      const tab = event.target.closest("[data-graph-tab]");
+      if (!tab || tab.disabled || !$(".graph-shell", $("#main"))?.contains(tab)) return;
+      const scope = tab.dataset.graphTab;
+      if (!scope) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const query = new URLSearchParams(parseRoute().query);
+      query.set("scope", scope);
+      for (const key of ["focus", "depth", "folder", "type", "q", "large"]) query.delete(key);
+      const nextHash = `#/graph?${query.toString()}`;
+      disposeGraph();
+      if (location.hash === nextHash) void route();
+      else location.hash = nextHash;
+    }, true);
     $("#scrim").addEventListener("click", closeDrawers);
     $("#theme-toggle").addEventListener("click", () => {
       setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
@@ -786,7 +823,7 @@
     $$("[data-nav]").forEach((link) => link.addEventListener("click", () => closeDrawers()));
   }
 
-  async function refreshDocs() {
+  async function refreshDocs(options = {}) {
     const [docs, folderResult] = await Promise.all([
       api("/api/docs"),
       api("/api/folders").then((value) => ({ value })).catch((error) => ({ error }))
@@ -802,6 +839,11 @@
       state.folderTree = null;
     }
     renderSidebar();
+    if (options.remountGraph !== false && state.graphHandle && state.route?.segments?.[0] === "graph") {
+      const parsed = parseRoute();
+      disposeGraph();
+      void renderGraph(parsed);
+    }
   }
 
   function rememberDoc(docId) {
@@ -1448,6 +1490,7 @@
       return parent ? `${parent}/${name}` : name;
     };
     const refreshTarget = () => {
+      if (!targetPreview.isConnected) return;
       const target = computeTarget();
       const unchanged = !target || target === folderPath;
       targetPreview.textContent = target || "—";
@@ -1541,6 +1584,7 @@
       return parent ? `${parent}/${name}` : name;
     };
     const refreshTarget = () => {
+      if (!targetPreview.isConnected) return;
       const target = computeTarget();
       const unchanged = !target || target === relative;
       targetPreview.textContent = target || "—";
@@ -1570,7 +1614,7 @@
         });
         closeModal();
         expandExplorerForPath(newPath);
-        await refreshDocs();
+        await refreshDocs({ remountGraph: false });
         renderSidebar();
         const repair = renamed.linkRepair;
         if (repair?.conflicts?.length || repair?.hiddenConflicts || repair?.error) {
@@ -2627,11 +2671,58 @@
     }
   }
 
+  async function renderGraph(parsed) {
+    hideContext();
+    state.oldRevision = null;
+    const currentDocId = state.currentDoc?.docId ?? null;
+    state.currentDoc = null;
+    state.currentDocForContext = null;
+    updateNav();
+    document.title = "图谱 · CallerWiki Wiki";
+    const main = $("#main");
+    main.innerHTML = `<div class="loading-state">正在载入图谱…</div>`;
+    const routeToken = ++state.routeToken;
+    const token = ++state.graphToken;
+    try {
+      const module = await import("./graph.js");
+      if (token !== state.graphToken || routeToken !== state.routeToken) return;
+      const handle = await module.mountGraph({
+        container: main,
+        query: parsed.query,
+        currentDocId,
+        capabilities: state.session?.capabilities ?? [],
+        docs: state.docs,
+        request: (path, options = {}) => api(path, options),
+        openDoc: (docId, revision) => {
+          if (!docId) return;
+          if (revision) navigator(`doc/${encodeURIComponent(docId)}/rev/${encodeURIComponent(String(revision))}`);
+          else navigator(`doc/${encodeURIComponent(docId)}`);
+        },
+        openKnowledge: async (itemId) => {
+          try {
+            showJsonDialog(`知识项 · ${itemId}`, await api(`/api/items/${encodeURIComponent(itemId)}`));
+          } catch (error) {
+            toast(error.message, "error");
+          }
+        }
+      });
+      if (token !== state.graphToken || routeToken !== state.routeToken) {
+        handle.dispose();
+        return;
+      }
+      state.graphHandle = handle;
+    } catch (error) {
+      if (token !== state.graphToken || routeToken !== state.routeToken) return;
+      renderError(error, () => void renderGraph(parsed));
+    }
+  }
+
   async function route() {
     if (!state.session) return;
     const parsed = parseRoute();
     state.route = parsed;
     closeDrawers();
+    disposeGraph();
     const segments = parsed.segments;
     const name = segments[0] ?? "library";
     if (name === "library") {
@@ -2656,6 +2747,10 @@
     }
     if (name === "ai") {
       await renderAI(parsed.query);
+      return;
+    }
+    if (name === "graph") {
+      await renderGraph(parsed);
       return;
     }
     if (name === "inbox") {
@@ -2775,7 +2870,11 @@
   });
 
   window.addEventListener("hashchange", () => {
-    if (state.session) void route();
+    if (!state.session) return;
+    // Graph view history (focus, depth, filters) is owned by the mounted graph
+    // controller; remounting here would discard its camera and worker state.
+    if (state.graphHandle && location.hash.startsWith("#/graph")) return;
+    void route();
   });
   window.addEventListener("beforeunload", (event) => {
     const textarea = document.getElementById("editor-text");

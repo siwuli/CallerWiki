@@ -4,9 +4,53 @@
 
 ## 概要
 
-本仓库不内嵌任何第三方源码树、依赖目录、软件包归档、SDK 二进制、专有运行时、容器镜像、字体、徽标、截图或真实数据集。应用核心测试只使用 Node.js 内置模块和回环 fixture。Node.js 本身是运行前提，不随项目分发。
+本仓库不内嵌任何第三方源码树、依赖目录、软件包归档、SDK 二进制、专有运行时、容器镜像、字体、徽标、截图或真实数据集；唯一由第三方代码编译而成的交付物是固定版本的图谱浏览器静态资产（见下文）。运行时不安装或执行第三方 npm 包，服务端仍以 Node.js 内置模块为主。应用核心测试只使用 Node.js 内置模块和回环 fixture。Node.js 本身是运行前提，不随项目分发。
 
 项目自有源码、测试、文档、CSS、JavaScript 和合成 fixture 均按 MIT 许可证提供。参见 [LICENSE](LICENSE)。
+
+## 图谱浏览器资产
+
+`assets/graph.js`、`assets/graph-worker.js` 与 `assets/graph.css` 由 [`graph/`](graph/) 中的固定版本源码构建并提交。它们只包含下列 MIT 许可包及其传递依赖的打包代码；版本、tarball URL、SHA-512 完整性值与产物哈希记录在 [`graph/package-lock.json`](graph/package-lock.json) 和 [`graph/manifest.json`](graph/manifest.json)。安装只使用官方 npm registry `https://registry.npmjs.org/`，且 `.npmrc` 固定 `ignore-scripts=true`。`node_modules/` 与 npm 缓存不属于提交内容或运行时镜像。
+
+| 包 | 版本 | 许可证 | 用途 |
+| --- | --- | --- | --- |
+| Sigma.js (`sigma`) | 4.1.4 | MIT | WebGL 图渲染 |
+| Graphology (`graphology`) | 0.26.0 | MIT | 图数据结构与邻接 |
+| Graphology ForceAtlas2 (`graphology-layout-forceatlas2`) | 0.10.1 | MIT | Worker 布局 |
+| Graphology utils (`graphology-utils`) | 2.5.2 | MIT | 间接运行时依赖 |
+| Graphology types (`graphology-types`) | 0.24.8 | MIT | 间接类型依赖 |
+| `events` | 3.3.0 | MIT | 间接运行时依赖 |
+| esbuild | 0.28.2 | MIT | 仅构建时打包，不随浏览器加载 |
+
+ForceAtlas2 参考：Mathieu Jacomy, Tommaso Venturini, Sebastien Heymann and Mathieu Bastian, “ForceAtlas2, a Continuous Graph Layout Algorithm for Handy Network Visualization Designed for the Gephi Software”, PLoS ONE 9(6): e98679, 2014, <https://doi.org/10.1371/journal.pone.0098679>。
+
+上述打包包的版权声明：
+
+- Sigma.js：Copyright (C) 2012-2026, Alexis Jacomy, Guillaume Plique, Benoît Simard — <https://www.sigmajs.org>
+- Graphology、Graphology ForceAtlas2、Graphology utils：Copyright (c) 2016-2021 Guillaume Plique (Yomguithereal)
+- Graphology types：Copyright (c) 2020-2021 Guillaume Plique (Yomguithereal)
+- events：Copyright Joyent, Inc. and other Node contributors
+- esbuild：Copyright (c) 2020 Evan Wallace
+
+MIT License：
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
 
 ## 可选 FNS 集成
 

@@ -90,6 +90,7 @@
   "deniedPrefixes": [
     "/api/admin",
     "/api/backup",
+    "/api/folder/rename",
     "/api/git-sync",
     "/api/mcp",
     "/api/oauth",

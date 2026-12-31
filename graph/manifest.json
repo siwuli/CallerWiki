@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "description": "CallerWiki Wiki browser graph self-hosted assets",
+  "sourceDirectory": "graph",
+  "build": "cd graph && npm ci --ignore-scripts && npm run build",
+  "packageRegistry": "https://registry.npmjs.org/",
+  "packages": [
+    {
+      "name": "esbuild",
+      "version": "0.28.2",
+      "license": "MIT",
+      "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz",
+      "integrity": "sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==",
+      "scope": "build-only"
+    },
+    {
+      "name": "events",
+      "version": "3.3.0",
+      "license": "MIT",
+      "resolved": "https://registry.npmjs.org/events/-/events-3.3.0.tgz",
+      "integrity": "sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==",
+      "scope": "bundled-client"
+    },
+    {
+      "name": "graphology",
+      "version": "0.26.0",
+      "license": "MIT",
+      "resolved": "https://registry.npmjs.org/graphology/-/graphology-0.26.0.tgz",
+      "integrity": "sha512-8SSImzgUUYC89Z042s+0r/vMibY7GX/Emz4LDO5e7jYXhuoWfHISPFJYjpRLUSJGq6UQ6xlenvX1p/hJdfXuXg==",
+      "scope": "bundled-client"
+    },
+    {
+      "name": "graphology-layout-forceatlas2",
+      "version": "0.10.1",
+      "license": "MIT",
+      "resolved": "https://registry.npmjs.org/graphology-layout-forceatlas2/-/graphology-layout-forceatlas2-0.10.1.tgz",
+      "integrity": "sha512-ogzBeF1FvWzjkikrIFwxhlZXvD2+wlY54lqhsrWprcdPjopM2J9HoMweUmIgwaTvY4bUYVimpSsOdvDv1gPRFQ==",
+      "scope": "bundled-client"
+    },
+    {
+      "name": "graphology-types",
+      "version": "0.24.8",
+      "license": "MIT",
+      "resolved": "https://registry.npmjs.org/graphology-types/-/graphology-types-0.24.8.tgz",
+      "integrity": "sha512-hDRKYXa8TsoZHjgEaysSRyPdT6uB78Ci8WnjgbStlQysz7xR52PInxNsmnB7IBOM1BhikxkNyCVEFgmPKnpx3Q==",
+      "scope": "bundled-client"
+    },
+    {
+      "name": "graphology-utils",
+      "version": "2.5.2",
+      "license": "MIT",
+      "resolved": "https://registry.npmjs.org/graphology-utils/-/graphology-utils-2.5.2.tgz",
+      "integrity": "sha512-ckHg8MXrXJkOARk56ZaSCM1g1Wihe2d6iTmz1enGOz4W/l831MBCKSayeFQfowgF8wd+PQ4rlch/56Vs/VZLDQ==",
+      "scope": "bundled-client"
+    },
+    {
+      "name": "sigma",
+      "version": "4.1.4",
+      "license": "MIT",
+      "resolved": "https://registry.npmjs.org/sigma/-/sigma-4.1.4.tgz",
+      "integrity": "sha512-le9Fs7/RqnHW+zk8Oa8MY4RQiH7NLDxxgVFdEjo6fjuuZhHtW4f3CAybs1cU8kHI+8yZ0EcS1FCd7cPu2R8EdA==",
+      "scope": "bundled-client"
+    }
+  ],
+  "directPins": {
+    "sigma": "4.1.4",
+    "graphology": "0.26.0",
+    "graphology-layout-forceatlas2": "0.10.1",
+    "esbuild": "0.28.2"
+  },
+  "worker": {
+    "path": "assets/graph-worker.js",
+    "protocol": "postMessage JSON + transferable Float32Array",
+    "layout": "graphology-layout-forceatlas2",
+    "barnesHutOptimize": true,
+    "externalSameOrigin": true
+  },
+  "assets": [
+    {
+      "path": "assets/graph.js",
+      "bytes": 512752,
+      "sha256": "a984713b67f6b5618f611e0d8e50376e273fda4201e45e5565b86612e92dc35a"
+    },
+    {
+      "path": "assets/graph-worker.js",
+      "bytes": 80488,
+      "sha256": "56453b75bc1b2e50e40a72c50e9a066dcdfdc758ba9cad47eda6b8287e9d3419"
+    },
+    {
+      "path": "assets/graph.css",
+      "bytes": 18491,
+      "sha256": "3a96bf06b650cee6813517899ed9bfec3cdedf574a2af48841847940abe326a7"
+    }
+  ]
+}

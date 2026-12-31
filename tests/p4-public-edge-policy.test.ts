@@ -74,6 +74,26 @@ test("P4 public-edge policy: public ports, wildcard trust, route escape and plai
       /exact FNS GET|allowlist excludes/
     ],
     [
+      "generic CallerWiki API wildcard restored",
+      "deploy/public-edge/Caddyfile.example",
+      (text) =>
+        text.replace(
+          /(@callerwiki_allowed\s*\{\s*)path [^\n]+/,
+          "$1path / /assets/app.css /assets/app.js /api/* /mcp"
+        ),
+      /exact CallerWiki public path allowlist/
+    ],
+    [
+      "invented FNS folder rename route added",
+      "deploy/public-edge/Caddyfile.example",
+      (text) =>
+        text.replace(
+          /path \/api\/folder(\r?\n\t\}\r?\n\t@fns_folders_delete)/,
+          "path /api/folder /api/folder/rename$1"
+        ),
+      /exact FNS POST allowlist|unexpectedly includes/
+    ],
+    [
       "deny-by-default fallback removed",
       "deploy/public-edge/Caddyfile.example",
       (text) => text.replace("respond 404", "respond 200"),

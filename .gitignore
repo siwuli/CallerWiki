@@ -1,5 +1,7 @@
 .reference/
 node_modules/
+.npm-cache/
+graph/.npm-cache/
 .venv/
 __pycache__/
 *.pyc

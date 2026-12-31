@@ -88,11 +88,19 @@ test("UI style rules: responsive breakpoints, help disclosure and wrapping guard
 test("UI navigation: documents and AI knowledge are direct, distinct destinations with one new-document entry", () => {
   const mobileNav = appJs.match(/<nav class="mobile-bottom"[\s\S]*?<\/nav>/)?.[0] ?? "";
   const labels = [...mobileNav.matchAll(/<span>([^<]+)<\/span>/g)].map((match) => match[1]);
-  assert.deepEqual(labels, ["文档", "搜索", "AI知识", "收件", "维护"]);
+  assert.deepEqual(labels, ["文档", "搜索", "AI知识", "图谱"]);
   assert.match(mobileNav, /data-nav="ai" href="#\/ai"/);
+  assert.match(mobileNav, /data-nav="graph" href="#\/graph"/);
   assert.match(appJs, /<a class="side-link" data-nav="library" href="#\/library"><span>⌂ 文档<\/span>/);
   assert.match(appJs, /<a class="side-link" data-nav="ai" href="#\/ai"><span>✦ AI知识<\/span><\/a>/);
-  assert.match(appCss, /\.mobile-bottom\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/s);
+  const primaryNav = appJs.match(/<nav class="primary-nav"[\s\S]*?<\/nav>/)?.[0] ?? "";
+  assert.match(primaryNav, /data-nav="library"[\s\S]*data-nav="ai"[\s\S]*data-nav="graph"/);
+  assert.match(appJs, /<div class="sidebar-scroll" id="sidebar-scroll">/);
+  assert.doesNotMatch(primaryNav, /id="sidebar-tree"/);
+  assert.match(appCss, /\.sidebar\s*\{[^}]*overflow:\s*hidden/s);
+  assert.match(appCss, /\.primary-nav\s*\{[^}]*flex:\s*0 0 auto/s);
+  assert.match(appCss, /\.sidebar-scroll\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(appCss, /\.mobile-bottom\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s);
   assert.equal(appJs.includes('id="library-new-doc"'), false);
   assert.equal((appJs.match(/id="new-doc-btn"/g) ?? []).length, 1);
   assert.match(appJs, /id="new-doc-btn" title="新建文档" aria-label="新建文档"/);

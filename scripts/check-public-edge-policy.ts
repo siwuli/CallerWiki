@@ -105,7 +105,51 @@ export function checkPublicEdgePolicy(rootDir: string): PublicEdgePolicyResult {
   check(caddy.includes("handle @callerwiki_allowed"), "Caddyfile: CallerWiki only uses its explicit matcher");
 
   const callerwikiMatcher = parseNamedMatchers(caddy).get("@callerwiki_allowed");
-  const expectedCallerWikiPaths = ["/", "/assets/app.css", "/assets/app.js", "/api/*", "/mcp"];
+  const expectedCallerWikiPaths = [
+    "/",
+    "/assets/app.css",
+    "/assets/app.js",
+    "/assets/graph.css",
+    "/assets/graph.js",
+    "/assets/graph-worker.js",
+    "/mcp",
+    "/api/health",
+    "/api/health/live",
+    "/api/health/ready",
+    "/api/auth/session",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/password/change",
+    "/api/auth/mfa/status",
+    "/api/auth/mfa/disable",
+    "/api/auth/mfa/totp/begin",
+    "/api/auth/mfa/totp/confirm",
+    "/api/auth/mfa/recovery/regenerate",
+    "/api/auth/users",
+    "/api/auth/users/*",
+    "/api/auth/tokens",
+    "/api/auth/tokens/*",
+    "/api/me",
+    "/api/mcp/info",
+    "/api/fns/status",
+    "/api/fns/sync",
+    "/api/folders",
+    "/api/folders/rename",
+    "/api/folders/operations/*",
+    "/api/docs",
+    "/api/docs/*",
+    "/api/files",
+    "/api/file",
+    "/api/compiler/*",
+    "/api/compile",
+    "/api/candidates",
+    "/api/candidates/*",
+    "/api/items/*",
+    "/api/graph",
+    "/api/search",
+    "/api/context-pack",
+    "/api/source-locator"
+  ];
   check(
     Boolean(callerwikiMatcher) &&
       callerwikiMatcher!.paths.length === expectedCallerWikiPaths.length &&

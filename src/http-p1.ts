@@ -34,7 +34,7 @@ import { safeErrorLog } from "./redact.ts";
 import { buildGraph, parseGraphRequest, resolveGraphLimits } from "./graph.ts";
 import type { AttachmentBlob, HumanDocument, CallerWikiService } from "./service.ts";
 import type { AppliesTo, Principal, SourceSnapshot } from "./types.ts";
-import { APP_CSS, APP_JS, VERIFY_CSS, VERIFY_JS } from "./web-assets.ts";
+import { APP_CSS, APP_JS, GRAPH_CSS, GRAPH_JS, GRAPH_WORKER_JS, VERIFY_CSS, VERIFY_JS } from "./web-assets.ts";
 import { renderAppShell, renderViewportProofShell } from "./web-ui-p1.ts";
 import { assertLoopbackHost } from "./http-server.ts";
 import { listenOnAllowedPort } from "./ephemeral-port.ts";
@@ -258,7 +258,7 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
       "cross-origin-resource-policy": "same-origin",
       "origin-agent-cluster": "?1",
       "content-security-policy":
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     };
     if (secureCookies) {
       headers["strict-transport-security"] = "max-age=31536000; includeSubDomains";
@@ -286,7 +286,7 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     // Demo-only same-origin framing permits the viewport proof harness. Production keeps
     // clickjacking protection at DENY / frame-ancestors 'none'.
     const frameAncestors = mode === "demo" ? "'self'" : "'none'";
-    const contentSecurityPolicy = `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors ${frameAncestors}; form-action 'self'`;
+    const contentSecurityPolicy = `default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors ${frameAncestors}; form-action 'self'`;
     response.writeHead(status, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -544,6 +544,18 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     }
     if (method === "GET" && url.pathname === "/assets/app.js") {
       sendAsset(response, "text/javascript; charset=utf-8", APP_JS);
+      return;
+    }
+    if (method === "GET" && url.pathname === "/assets/graph.css") {
+      sendAsset(response, "text/css; charset=utf-8", GRAPH_CSS);
+      return;
+    }
+    if (method === "GET" && url.pathname === "/assets/graph.js") {
+      sendAsset(response, "text/javascript; charset=utf-8", GRAPH_JS);
+      return;
+    }
+    if (method === "GET" && url.pathname === "/assets/graph-worker.js") {
+      sendAsset(response, "text/javascript; charset=utf-8", GRAPH_WORKER_JS);
       return;
     }
     if (mode === "demo" && method === "GET" && url.pathname === "/__p1_proof") {

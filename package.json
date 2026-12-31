@@ -25,7 +25,9 @@
     "backup:restore": "node scripts/backup.ts restore",
     "check-inventory": "node scripts/check-credential-inventory.ts",
     "storage:check": "node scripts/check-storage-config.ts",
-    "public-edge:check": "node scripts/check-public-edge-policy.ts"
+    "public-edge:check": "node scripts/check-public-edge-policy.ts",
+    "graph:build": "node graph/build.mjs",
+    "graph:check": "node graph/check.mjs"
   },
   "license": "MIT"
 }
