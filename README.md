@@ -56,6 +56,29 @@ See [the verification guide](docs/verification.md) for the complete reproducible
 
 Demo principals and `--mode demo` are loopback-only development tools. They must not be used as production authentication. Read [the architecture guide](docs/architecture.md) and [the security policy](SECURITY.md) before exposing an instance beyond a trusted host.
 
+## Public HTTPS edge, opt-in MFA, and FNS routes
+
+- The optional public-edge overlay (`deploy/compose.public-edge.yaml`)
+  requires an explicit canonical HTTPS origin, trusted-proxy CIDR, secure
+  cookies, and Host/Origin allowlists. Missing or inconsistent values fail
+  closed. Loopback/private operation keeps the existing
+  `callerwiki_session` behavior.
+- Optional TOTP is enabled with `deploy/compose.mfa.yaml` and a restricted
+  `secrets/mfa_key` file. Enrollment must be confirmed before MFA becomes
+  active; recovery codes are single-use, and local reset requires access to the
+  private host and account password.
+- Generic Caddy, FRP, and CrowdSec examples are in `deploy/public-edge/`. The
+  machine-readable FNS 3.7.2 public route allowlist is
+  `deploy/public-edge/fns-route-allowlist.json`. Native clients use the
+  official `/api/user/sync` WebSocket endpoint; FNS registration,
+  management, token management, sharing, backups, storage, git-sync, and
+  native MCP are excluded from the public allowlist.
+- Run `npm run public-edge:check` for the static policy checks. The repository
+  does not claim real Docker, Caddy, FRP, CrowdSec, FNS, or third-party client
+  validation.
+- See [the public HTTPS hardening guide](docs/public-https-hardening.md) and
+  [the acceptance record](docs/public-hardening-acceptance.md).
+
 ## Optional external compiler
 
 The repository does not bundle, install, or redistribute the upstream compiler, its dependency tree, or any SDK. The source adapter targets a separately supplied `llm-wiki-compiler` 1.8.0 CLI. Review the upstream package and all of its transitive license terms before installing it.
@@ -79,6 +102,8 @@ Container and Compose examples live under `deploy/`. They are checked by static 
 - [Optional FNS Compose overlay](docs/fns-overlay.md)
 - [Secret-free credential inventory](docs/credential-inventory.md)
 - [Deployment runbook](docs/deployment.md)
+- [Public HTTPS hardening and opt-in MFA](docs/public-https-hardening.md)
+- [Public hardening acceptance record](docs/public-hardening-acceptance.md)
 - [MCP client setup and verification](docs/caller-mcp.md)
 - [Reproducible verification and limitations](docs/verification.md)
 - [Changelog](CHANGELOG.md)

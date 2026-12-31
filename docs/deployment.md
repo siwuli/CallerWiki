@@ -192,6 +192,15 @@ Revocation takes effect on the next request. Client setup is in
 - Do not expose ports 8787 or 19000 directly to the public Internet. Reverse
   proxy files, DNS, firewall rules, and certificates are deployment-specific
   and are not included in this repository.
+- For public HTTPS exposure, follow
+  [the public HTTPS hardening guide](public-https-hardening.md) and use
+  `deploy/compose.public-edge.yaml` with the Caddy/FRP/CrowdSec examples in
+  `deploy/public-edge/`. Set the canonical HTTPS origin, trusted-proxy CIDR,
+  secure cookies, and explicit Host/Origin allowlists, then run
+  `npm run public-edge:check`. FNS registration and management stay private;
+  the public FNS host exposes only the exact reviewed protocol allowlist. These
+  templates are statically checked here, not run in Docker or accepted for a
+  real public deployment.
 
 ## FNS-native source workflow
 
