@@ -4,7 +4,7 @@ CallerWiki is a working project name for an evidence-first, self-hosted wiki. It
 
 The default caller-model workflow does not require a server-side model API key. A compatible MCP client supplies its own model and connects to `/mcp` with a minimally scoped bearer token.
 
-This repository is a sanitized open-source release candidate. The final name, copyright holder, and license require maintainer confirmation before publication.
+CallerWiki is an open-source, self-hosted knowledge base maintained by siwuli. The included demonstration data is entirely synthetic; no personal deployment data is bundled.
 
 ## Current capabilities
 
@@ -88,4 +88,4 @@ Container and Compose examples live under `deploy/`. They are checked by static 
 
 ## License
 
-Original source in this release candidate is offered under the MIT License in [LICENSE](LICENSE). This is a packaging recommendation, not a legal clearance. Third-party components, services, and upstream projects retain their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before distributing a build or enabling an optional integration.
+The original CallerWiki source is licensed under the MIT License in [LICENSE](LICENSE). Third-party components, services and upstream projects retain their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before distributing a build or enabling an optional integration.

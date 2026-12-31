@@ -1,10 +1,10 @@
 # Third-Party Notices
 
-This file is a draft notice inventory for the sanitized CallerWiki release
-candidate. It is not legal advice, and it does not claim that every
-redistribution term has been cleared. The maintainer must confirm the final
-project identity, copyright ownership, and all third-party terms before any
-publication or binary/container distribution.
+This file describes upstream integrations and redistribution considerations for
+CallerWiki. It is not legal advice, and it does not claim that every
+third-party redistribution term has been cleared. The MIT license applies to
+original CallerWiki source; review upstream terms before distributing optional
+third-party runtimes, binaries, or container images.
 
 ## Summary
 
@@ -15,7 +15,7 @@ built-in modules and loopback fixtures. Node.js itself is a prerequisite and is
 not distributed by this project.
 
 The project's own source, tests, documentation, CSS, JavaScript, and synthetic
-fixtures are offered as an MIT-licensed candidate. See [LICENSE](LICENSE).
+fixtures are licensed under MIT. See [LICENSE](LICENSE).
 
 ## Optional FNS integration
 
@@ -50,7 +50,7 @@ container image. A user may choose to install the upstream CLI separately.
 The upstream package's transitive dependency graph includes components whose
 public metadata uses non-SPDX, proprietary, or separately negotiated terms.
 Those terms have not been reviewed or cleared for redistribution by this
-candidate. Maintainers must complete that review before bundling, redistributing,
+project. Maintainers must complete that review before bundling, redistributing,
 or advertising a compiler runtime or image. The repository's compiler tests
 skip when a compatible external CLI is absent.
 
@@ -60,11 +60,11 @@ Everything under `fixtures/demo-vault/` and the synthetic identities used by the
 tests are authored for this project. They are fiction: names, organizations,
 amounts, versions, addresses, tickets, and credentials are intentionally
 unusable examples. They contain no real user, customer, employee, or account
-data. They are offered under the project's MIT candidate license.
+data. They are offered under the project's MIT license.
 
 ## Authored assets
 
 Unless a file carries its own notice, the JavaScript, CSS, SVG illustration,
 Markdown, and CSV fixtures in this repository were authored for the project
-and are covered by the MIT candidate license above. Maintainers must still
-confirm contributor and asset ownership before publication.
+and are covered by the MIT license above. Third-party assets, if added in the
+future, must retain their applicable notices.

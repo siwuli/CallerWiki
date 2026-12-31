@@ -92,5 +92,5 @@ For backup verification, use only synthetic data and follow
   current FNS authority and retain tombstones; never silently republish
   withdrawn content.
 
-These tests support a reviewed release candidate. They do not constitute a
+These tests support a reproducible source release. They do not constitute a
 security certification, legal clearance, or production readiness statement.
