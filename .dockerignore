@@ -1,4 +1,5 @@
 .git
+.gitignore
 .reference
 runtime
 data
@@ -6,6 +7,12 @@ coverage
 node_modules
 compiler-runtime/node_modules
 .venv
+tests
+docs
+integration
+fixtures
+deploy
+.npm-cache
 tests/.tmp
 deploy/secrets
 .env

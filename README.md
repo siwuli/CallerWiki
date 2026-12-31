@@ -17,6 +17,7 @@ This repository is a sanitized open-source release candidate. The final name, co
 - Empty FNS pages are handled as empty pages; repeated pagination and per-note revision checks detect drift.
 - An optional review-gated compiler adapter with per-revision egress consent and quarantine for unsafe or invalid candidates. The upstream compiler is not bundled.
 - Caller-model MCP over stateless Streamable HTTP JSON at `POST /mcp`, with separate author, proposal, and review capabilities. No server-side model or API key is required for this workflow.
+- A hardened caller-only container image: non-root UID 10001, read-only root filesystem, dropped capabilities, loopback port publication, and owner-only secret mounts.
 
 ## Quick start
 
@@ -55,6 +56,10 @@ The repository does not bundle, install, or redistribute the upstream compiler, 
 Real-runtime compiler tests run only when a compatible CLI is supplied through `CALLERWIKI_COMPILER_CLI_PATH` or installed at `compiler-runtime/node_modules/llm-wiki-compiler/dist/cli.js`. Otherwise those tests report as skipped; the core caller workflow and its tests do not depend on the compiler.
 
 See [the compiler guide](docs/compiler-operations.md) for the environment contract, consent flow, and limitations.
+
+## Container templates
+
+Container and Compose examples live under `deploy/`. They are checked by static tests in this candidate, but this workspace does not claim a real Docker, TLS, FNS, or third-party client verification. Review the deployment guide when present and adapt every address, secret path, and allowlist to your private environment.
 
 ## Documentation
 

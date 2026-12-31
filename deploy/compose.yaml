@@ -7,8 +7,11 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    image: callerwiki:0.2.0
+      target: caller
+    image: callerwiki:0.3.0-caller
     restart: unless-stopped
+    init: true
+    user: "10001:10001"
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,nodev
@@ -27,14 +30,27 @@ services:
       CALLERWIKI_FNS_VAULT: ${CALLERWIKI_FNS_VAULT:?set one explicit vault in deploy/.env}
       CALLERWIKI_FNS_TOKEN_FILE: /run/secrets/fns_token
       CALLERWIKI_BOOTSTRAP_PASSWORD_FILE: /run/secrets/bootstrap_password
-      CALLERWIKI_ALLOWED_HOSTS: ${CALLERWIKI_ALLOWED_HOSTS:-127.0.0.1:8787,localhost:8787}
-      CALLERWIKI_ALLOWED_ORIGINS: ${CALLERWIKI_ALLOWED_ORIGINS:-http://127.0.0.1:8787,http://localhost:8787}
+      # Explicit allowlists are required: there is no implicit wildcard or
+      # public-host fallback. Loopback itself remains accepted by the app.
+      CALLERWIKI_ALLOWED_HOSTS: ${CALLERWIKI_ALLOWED_HOSTS:?set an explicit comma-separated host allowlist in deploy/.env}
+      CALLERWIKI_ALLOWED_ORIGINS: ${CALLERWIKI_ALLOWED_ORIGINS:?set an explicit comma-separated origin allowlist in deploy/.env}
       CALLERWIKI_SECURE_COOKIES: ${CALLERWIKI_SECURE_COOKIES:-0}
     volumes:
       - callerwiki-data:/data
     secrets:
-      - fns_token
-      - bootstrap_password
+      # Long syntax sets an owner-only runtime mode and UID/GID 10001 inside
+      # the container. Short syntax defaults to world-readable 0444 and makes
+      # the application's fail-closed secret permission checks reject startup.
+      - source: fns_token
+        target: fns_token
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
+      - source: bootstrap_password
+        target: bootstrap_password
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
     cap_drop:
       - ALL
     security_opt:

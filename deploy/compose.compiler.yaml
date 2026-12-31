@@ -23,7 +23,11 @@ services:
       CALLERWIKI_COMPILER_TIMEOUT_MS: ${CALLERWIKI_COMPILER_TIMEOUT_MS:-120000}
       CALLERWIKI_COMPILER_WORK_DIR: /data/compiler-runs
     secrets:
-      - compiler_api_key
+      - source: compiler_api_key
+        target: compiler_api_key
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
 
 secrets:
   compiler_api_key:
