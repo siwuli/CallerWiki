@@ -31,6 +31,7 @@ import { renderMarkdown } from "./markdown.ts";
 import { DEMO_PRINCIPALS, getDemoPrincipal } from "./principals.ts";
 import { AttemptLimiter } from "./rate-limit.ts";
 import { safeErrorLog } from "./redact.ts";
+import { buildGraph, parseGraphRequest, resolveGraphLimits } from "./graph.ts";
 import type { AttachmentBlob, HumanDocument, CallerWikiService } from "./service.ts";
 import type { AppliesTo, Principal, SourceSnapshot } from "./types.ts";
 import { APP_CSS, APP_JS, VERIFY_CSS, VERIFY_JS } from "./web-assets.ts";
@@ -241,6 +242,7 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
   const sessionCookieName = secureCookieName(secureCookies, SESSION_COOKIE);
   const mfaCookieName = secureCookieName(secureCookies, MFA_COOKIE);
   const requestLimiter = new AttemptLimiter({ maxEntries: 20_000, clearOnSuccess: false });
+  const graphLimits = resolveGraphLimits(process.env);
 
   const securityHeaders = (contentType: string): Record<string, string> => {
     const headers: Record<string, string> = {
@@ -268,9 +270,10 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     response: http.ServerResponse,
     status: number,
     payload: unknown,
-    extra: Record<string, string | string[]> = {}
+    extra: Record<string, string | string[]> = {},
+    pretty = true
   ): void => {
-    const body = JSON.stringify(payload, null, 2);
+    const body = JSON.stringify(payload, null, pretty ? 2 : undefined);
     response.writeHead(status, {
       ...securityHeaders("application/json; charset=utf-8"),
       "content-length": Buffer.byteLength(body),
@@ -743,6 +746,25 @@ export function createP1HttpServer(service: CallerWikiService, options: P1HttpOp
     }
     const context = await authenticate(request);
     enforceMutation(request, context);
+
+    if (segments[1] === "graph" && method === "GET" && segments.length === 2) {
+      const parameters = parseGraphRequest(url.searchParams, graphLimits);
+      requireCapability(context, parameters.scope === "knowledge" ? "knowledge:read" : "docs:read");
+      sendJson(
+        response,
+        200,
+        await buildGraph(
+          service,
+          context.principal,
+          parameters,
+          { docsRead: context.capabilities.has("docs:read") },
+          graphLimits
+        ),
+        {},
+        false
+      );
+      return;
+    }
 
     if (segments[1] === "auth" && segments[2] === "mfa") {
       if (mode === "demo") {

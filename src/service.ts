@@ -334,11 +334,16 @@ export class CallerWikiService {
   async listLatestSnapshots(): Promise<SourceSnapshot[]> {
     const states = await this.adapter.listRecords<DocState>("docs");
     const snapshots: SourceSnapshot[] = [];
-    for (const state of states) {
-      const snapshot = await this.getLatestSnapshot(state.value.docId);
-      if (snapshot) {
-        snapshots.push(snapshot);
-      }
+    const latest = await Promise.all(
+      states.map((state) =>
+        this.adapter.getRecord<SourceSnapshot>(
+          "snapshots",
+          snapshotKey(state.value.docId, state.value.currentRevision)
+        )
+      )
+    );
+    for (const record of latest) {
+      if (record?.value) snapshots.push(record.value);
     }
     return snapshots.sort((left, right) => left.docId.localeCompare(right.docId));
   }
@@ -853,6 +858,31 @@ export class CallerWikiService {
       }));
   }
 
+  /**
+   * Read-only bulk view for the graph API. It applies the same current-snapshot
+   * and ACL checks as listDocs/getDoc but avoids fetching each document twice.
+   */
+  async listReadableDocsWithContent(principal: Principal): Promise<HumanDocument[]> {
+    const snapshots = await this.listLatestSnapshots();
+    return snapshots
+      .filter(
+        (snapshot) =>
+          snapshot.present && snapshot.raw !== null && canAccess(snapshot.access, principal.scopes)
+      )
+      .map((snapshot) => ({
+        docId: snapshot.docId,
+        revision: snapshot.revision,
+        path: snapshot.path,
+        title: snapshot.title,
+        type: snapshot.type,
+        access: snapshot.access,
+        appliesTo: snapshot.appliesTo,
+        attachments: snapshot.attachments,
+        content: snapshot.raw as string,
+        contentHash: snapshot.contentHash ?? sha256Hex(snapshot.raw as string)
+      }));
+  }
+
   async getDoc(principal: Principal, docId: string): Promise<HumanDocument> {
     const snapshot = await this.getLatestSnapshot(docId);
     if (!snapshot || !snapshot.present || snapshot.raw === null || !canAccess(snapshot.access, principal.scopes)) {
@@ -1356,6 +1386,26 @@ export class CallerWikiService {
       simulated: item.simulated,
       engine: item.engine
     };
+  }
+
+  /**
+   * Graph-only bulk read: published, readable and explicitly fresh (never stale
+   * or source-missing) items. No retrieval engine or model is involved.
+   */
+  async listFreshPublicItems(principal: Principal): Promise<PublicItem[]> {
+    const items = await this.listCurrentItems();
+    const result: PublicItem[] = [];
+    for (const item of items) {
+      if (item.status !== "published") {
+        continue;
+      }
+      const evaluation = await this.evaluatePublishedItem(principal, item);
+      if (!evaluation.readable || evaluation.freshness !== "fresh") {
+        continue;
+      }
+      result.push(this.toPublicItem(item, evaluation.freshness, evaluation.evidence));
+    }
+    return result;
   }
 
   private async collectRetrievalCandidates(
