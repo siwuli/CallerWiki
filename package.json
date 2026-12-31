@@ -19,7 +19,10 @@
     "demo": "node src/server.ts seed --fixtures fixtures/demo-vault --data runtime/demo && node src/server.ts compile --data runtime/demo",
     "preview": "node src/server.ts preview --fixtures fixtures/demo-vault --data runtime/preview --port 18788 --reset",
     "fns:read": "node scripts/fns-smoke.ts",
-    "fns:apply": "node scripts/fns-smoke.ts --apply --data runtime/fns-snapshot"
+    "fns:apply": "node scripts/fns-smoke.ts --apply --data runtime/fns-snapshot",
+    "backup": "node scripts/backup.ts backup",
+    "backup:verify": "node scripts/backup.ts verify",
+    "backup:restore": "node scripts/backup.ts restore"
   },
   "license": "MIT"
 }

@@ -9,3 +9,4 @@ This history records one coherent development milestone per commit. Dates and au
 5. Added caller-model Streamable HTTP MCP for authoring, proposals, and independent review, plus client setup documentation.
 6. Hardened the caller-only container image and separated it from optional integrations, with stronger Compose secret and allowlist defaults.
 7. Added liveness and readiness endpoints and clearer caller-model status.
+8. Added offline backup, verification, and restore commands.

@@ -19,6 +19,7 @@ This repository is a sanitized open-source release candidate. The final name, co
 - Caller-model MCP over stateless Streamable HTTP JSON at `POST /mcp`, with separate author, proposal, and review capabilities. No server-side model or API key is required for this workflow.
 - A hardened caller-only container image: non-root UID 10001, read-only root filesystem, dropped capabilities, loopback port publication, and owner-only secret mounts.
 - `/api/health/live` and `/api/health/ready` endpoints; compiler unavailability is reported without blocking caller MCP.
+- Offline backup, verification, and restore commands with a SHA-256 manifest and safe restore checks.
 
 ## Quick start
 
@@ -69,6 +70,7 @@ Container and Compose examples live under `deploy/`. They are checked by static 
 - [Optional external compiler integration](docs/compiler-operations.md)
 - [Caller MCP operations and security](docs/caller-operations.md)
 - [Caller workflow and JSON templates](docs/caller-workflow.md)
+- [Backup, verification, and restore](docs/backup.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
