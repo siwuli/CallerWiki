@@ -89,8 +89,12 @@ headers. This is a private/loopback mode, not a public deployment mode.
 - **Sessions:** 256-bit random tokens, stored only as hashes server-side. Each
   user has a bounded number of active sessions; the oldest sessions are
   revoked when the limit is exceeded. Disabling an account or enabling,
-  disabling, or locally resetting MFA revokes other or all sessions. MFA
-  affects browser login only, not bearer API or MCP tokens.
+  disabling, or locally resetting MFA revokes other or all sessions. Password
+  changes also revoke sessions. Session and MFA challenge records carry a
+  `credentialVersion`; a password change increments that epoch, so an old
+  session or challenge that races the revocation sweep still cannot validate.
+  MFA and password changes affect browser login only, not existing minimally
+  scoped bearer API or MCP tokens (unless the owner explicitly revokes them).
 - **Request bounds:** URL 2048 characters, headers 16 KiB, at most 100 request
   headers, and request body 1 MiB (MCP also caps responses at 1 MiB). The
   server rejects conflicting `Content-Length`/`Transfer-Encoding`, compressed
@@ -216,6 +220,110 @@ When MFA is enabled, the `auth-token` CLI cannot bypass it either. The
 restricted process must provide `CALLERWIKI_AUTH_TOTP` or
 `CALLERWIKI_AUTH_RECOVERY_CODE`. Passwords and codes are not accepted as
 command-line arguments or printed by the command.
+
+### 5.5 Self-service password change and local CLI rotation
+
+**HTTP self-service (local owner/member session)**
+
+- `POST /api/auth/password/change` accepts JSON
+  `{currentPassword, newPassword, code?, recoveryCode?}`.
+- Only `kind=session` is allowed. The common mutation guard requires a
+  same-origin `Origin` or `Referer` and the session-bound `x-csrf-token`;
+  API-token calls return `403`.
+- The current password is checked first using the `reauth` limiter budget
+  (5 account / 20 client failures per 15 minutes), then rechecked under the
+  `credential:<userId>` lock. When MFA is enabled, exactly one current TOTP
+  code or one unused recovery code is required, using the MFA budget (8/25).
+- New-password rules: 12-128 characters, not all whitespace, at least three of
+  uppercase, lowercase, digit, and symbol, no common weak password or
+  single-character/short repeated pattern, and not equal to the current
+  password or a case-only variation. The hash is checked again immediately
+  before writing.
+- On success, a single user-record write replaces the scrypt password hash,
+  increments `credentialVersion`, and persists the consumed TOTP counter or
+  recovery code. All sessions and all unconsumed MFA challenges for the user are
+  then revoked. Session validation also checks the credential epoch, so an old
+  session or challenge that races the cleanup pass is immediately invalid.
+- The response contains only
+  `{changed, reauthenticate, sessionsRevoked, credentialVersion, mfaChallengesRevoked, apiTokensPreserved}`;
+  it never contains passwords, codes, recovery codes, or hashes. It also sets
+  cookies that clear the browser session and MFA challenge.
+- The Account/Security settings page adds a change-password form (current
+  password, new password, confirmation, and current code or recovery code).
+  Success clears the form and frontend session/document state, then returns to
+  the login page with a message to sign in using the new password. An account
+  with MFA still needs its second factor on the next login.
+- API and MCP tokens are not rotated or revoked. Existing read, author,
+  proposal, and review scoped tokens in the same data volume retain their
+  capability and data scope after the password change. Revoke them separately
+  through token management if needed.
+
+**Local CLI rotation**
+
+```bash
+# Current password and MFA factor come only from restricted process env or
+# owner-only files. New password may come only from CALLERWIKI_NEW_PASSWORD or
+# CALLERWIKI_NEW_PASSWORD_FILE; command-line password arguments are rejected.
+export CALLERWIKI_AUTH_PASSWORD_FILE=<owner-only 0600 current-password file>
+export CALLERWIKI_NEW_PASSWORD_FILE=<owner-only 0600 new-password file>
+# With MFA enabled, provide exactly one factor; omitting both is rejected:
+# export CALLERWIKI_AUTH_TOTP=<current 6-digit code>
+# export CALLERWIKI_AUTH_RECOVERY_CODE=<one unused recovery code>
+export CALLERWIKI_MFA_KEY_FILE=<0600 mfa key file>   # only when TOTP is enabled
+node src/server.ts auth-password-rotate --data <data-dir> --username owner
+```
+
+- `--new-password`, `--current-password`, `--password`, and equivalent
+  camel-case arguments are rejected explicitly. `readBootstrapPassword` uses
+  `lstat` and rejects symlinks, non-regular files, and POSIX group/other
+  permission bits.
+- The CLI and HTTP paths share the same `credentialVersion`, user-record
+  write, and session/challenge revocation logic. Failure counts persist in the
+  `authCliThrottle` collection (keyed by a username hash) in the data
+  directory: five failures across independent CLI processes block the operation
+  for 15 minutes. A correct password that became stale because of a concurrent
+  change also records a failure. Failures never change the password or revoke
+  tokens.
+- `auth-token` and `auth-password-rotate` never write passwords or factors to
+  standard output, errors, or audit records. Failed new-password validation,
+  wrong passwords, and wrong factors leave every credential record unchanged.
+
+### 5.6 Staged local MFA enrollment before public exposure
+
+If an actual phone or hardware authenticator has not yet been enrolled through a
+private tunnel, do not expose an unenrolled owner through the public UI first.
+The recommended sequence is exercised by `tests/p4-password.test.ts` with
+synthetic data:
+
+1. **Private/loopback stage:** start only the private `compose.yaml` (and
+   optional FNS), or access it through a private VPN or controlled loopback
+   tunnel. `CALLERWIKI_PUBLIC_ORIGIN` is not enabled yet. Sign in as owner,
+   begin TOTP in security settings, scan or enter the secret with the intended
+   authenticator, confirm with a current code, and save the one-time recovery
+   codes. Existing read/author scoped API tokens can be created at this stage.
+2. **Stop the private entry point:** keep the data volume, the
+   `CALLERWIKI_MFA_KEY` value or file, FNS, and secrets unchanged. Never put
+   the MFA seed, recovery codes, or new password into the repository, logs, or
+   chat.
+3. **HTTPS public stage:** enable `compose.public-edge.yaml`, explicit
+   `CALLERWIKI_PUBLIC_ORIGIN`, trusted proxies, secure cookies, and the
+   Caddy/FRP allowlist. Log in over HTTPS, confirm the response returns only an
+   `mfaRequired` challenge, then complete login with a current TOTP code or a
+   single-use recovery code. Check for the `__Host-callerwiki_session` cookie
+   with `Secure`.
+4. **Verify native bearer access is unaffected:** before and after the switch,
+   existing scoped bearer tokens continue to reach `/mcp` with the same
+   capability and data scope. Do not modify or rotate those tokens for MFA.
+5. **Password change:** perform `currentPassword + MFA -> newPassword` in the
+   private or HTTPS settings page or through the CLI. All browser sessions and
+   challenges become invalid; sign in again with the new password plus a new
+   TOTP or recovery code, and confirm the old scoped API token still works.
+
+This sequence was exercised locally with synthetic data only: private loopback
+enrollment, stopping the listener, starting with an explicit public origin,
+trusted proxy, and secure cookies, MFA login, and a successful `/mcp` bearer
+request. It did not validate a real authenticator, a real tunnel, or a real
+HTTPS client device.
 
 ## 6. FNS 3.7.2 protocol and public routes
 
@@ -400,15 +508,26 @@ change.
 
 ### 9.1 Checks executed in this repository
 
-- The default Node test suite covers TOTP RFC 6238 vectors, AES-256-GCM seed
-  and user binding, recovery-code hashing and single use, pending enrollment,
-  replay rejection, MFA disable/regenerate/local reset, missing-key fail-closed
-  behavior, API-token/MCP independence, fail-closed public startup
-  configuration, `__Host-`/Secure cookies, Host/Forwarded/Origin/CSRF negative
-  cases, XFF spoof resistance, per-account distributed and per-client
-  throttling with `Retry-After`, bounded limiter maps, malformed/oversized
-  request framing, audit/log redaction, FNS allowlist exactness, and policy
-  rejection of unsafe templates.
+- The default Node test suite (110 total: 99 passed, 11 optional external
+  compiler tests skipped, 0 failed) covers TOTP RFC 6238 vectors, AES-256-GCM
+  seed and user binding, recovery-code hashing and single use, pending
+  enrollment, replay rejection, MFA disable/regenerate/local reset,
+  missing-key fail-closed behavior, API-token/MCP independence, fail-closed
+  public startup configuration, `__Host-`/Secure cookies,
+  Host/Forwarded/Origin/CSRF negative cases, XFF spoof resistance, per-account
+  distributed and per-client throttling with `Retry-After`, bounded limiter
+  maps, malformed/oversized request framing, audit/log redaction, FNS allowlist
+  exactness, and policy rejection of unsafe templates.
+- Password rotation tests reject missing CSRF, wrong current passwords, wrong
+  MFA factors, weak passwords, and password reuse. They verify that successful
+  rotation invalidates old sessions and outstanding MFA challenges, that the
+  new password plus a new factor can log in, and that read/author scoped MCP
+  tokens remain usable. They also cover concurrent rotations (only one commits,
+  and a stale session cannot commit), CLI restricted files/environment,
+  rejection of command-line password arguments, persistent failure throttling,
+  single-use recovery codes, and no credential change on a wrong factor. A
+  staged loopback-MFA to public-HTTPS login and existing bearer access through
+  `/mcp` are covered, as are UI entry points and re-login state clearing.
 - `npm run public-edge:check` runs the static policy assertions.
 - `node --check assets/app.js` checks the browser asset syntax.
 
@@ -441,7 +560,13 @@ real model requests.
    codes, regeneration, disable, wrong/replayed codes, fail-closed behavior
    after key loss, and local `auth-mfa-reset`. Confirm that no owner password
    rotation is forced.
-8. Back up keys, recovery codes, and data volumes, restore them through the
+8. Test real browser and CLI password rotation: current password plus MFA,
+   negative cases for CSRF, password, and factor, rejection of weak passwords
+   and reuse, invalidation of old sessions and outstanding challenges, login
+   with the new password plus MFA, and continued access for existing scoped
+   API/MCP tokens. Enroll MFA privately before switching to HTTPS, as described
+   in section 5.6.
+9. Back up keys, recovery codes, and data volumes, restore them through the
    deployment runbook, and verify MFA, sessions, API tokens, and withdrawn
    content afterward.
 

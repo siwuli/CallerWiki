@@ -67,6 +67,15 @@ Demo principals and `--mode demo` are loopback-only development tools. They must
   `secrets/mfa_key` file. Enrollment must be confirmed before MFA becomes
   active; recovery codes are single-use, and local reset requires access to the
   private host and account password.
+- Authenticated users can change their password from Account Settings. The
+  change requires the current password and, when MFA is enrolled, a current TOTP
+  code or unused recovery code. Success revokes all browser sessions and
+  outstanding MFA challenges, keeps existing scoped API/MCP tokens, and returns
+  to the login page. Operators can run `auth-password-rotate` locally; the
+  current password and MFA factor come from restricted environment variables or
+  owner-only files, and the new password is accepted only through
+  `CALLERWIKI_NEW_PASSWORD` or `CALLERWIKI_NEW_PASSWORD_FILE`, never a
+  command-line argument.
 - Generic Caddy, FRP, and CrowdSec examples are in `deploy/public-edge/`. The
   machine-readable FNS 3.7.2 public route allowlist is
   `deploy/public-edge/fns-route-allowlist.json`. Native clients use the
