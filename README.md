@@ -21,6 +21,7 @@ This repository is a sanitized open-source release candidate. The final name, co
 - `/api/health/live` and `/api/health/ready` endpoints; compiler unavailability is reported without blocking caller MCP.
 - Offline backup, verification, and restore commands with a SHA-256 manifest and safe restore checks.
 - An optional FNS Compose overlay and configuration renderer for a separate user-managed FNS 3.7.2 service.
+- A secret-free credential inventory schema and an offline validator that never reads SSH settings or secret values.
 
 ## Quick start
 
@@ -74,6 +75,7 @@ Container and Compose examples live under `deploy/`. They are checked by static 
 - [Caller workflow and JSON templates](docs/caller-workflow.md)
 - [Backup, verification, and restore](docs/backup.md)
 - [Optional FNS Compose overlay](docs/fns-overlay.md)
+- [Secret-free credential inventory](docs/credential-inventory.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)

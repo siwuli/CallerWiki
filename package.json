@@ -22,7 +22,8 @@
     "fns:apply": "node scripts/fns-smoke.ts --apply --data runtime/fns-snapshot",
     "backup": "node scripts/backup.ts backup",
     "backup:verify": "node scripts/backup.ts verify",
-    "backup:restore": "node scripts/backup.ts restore"
+    "backup:restore": "node scripts/backup.ts restore",
+    "check-inventory": "node scripts/check-credential-inventory.ts"
   },
   "license": "MIT"
 }
