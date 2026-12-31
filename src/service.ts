@@ -6,7 +6,7 @@ import { extractClaims, normalizeMarkdown, parseMarkdownSource } from "./frontma
 import { sha256Hex } from "./hash.ts";
 import { redactSensitiveValue } from "./redact.ts";
 import { MOCK_ENGINE, compileMock, itemContentHash, locatorFor } from "./mock-compiler.ts";
-import { canAccess, evaluateSearchQuery, matchesAppliesTo } from "./search.ts";
+import { Bm25Index, canAccess, documentFromPublicItem, matchesAppliesTo } from "./search.ts";
 import type {
   AppliesTo,
   AttachmentRef,
@@ -1349,7 +1349,7 @@ export class CallerWikiService {
     const appliesTo = normalizeAppliesToInput(options.appliesTo);
     const includeStale = options.includeStale === true;
     const items = await this.listCurrentItems();
-    const scored: Array<{ item: PublicItem; score: number }> = [];
+    const candidates: PublicItem[] = [];
     let excludedStaleCount = 0;
     for (const item of items) {
       if (item.status !== "published" || !matchesAppliesTo(item.appliesTo, appliesTo)) {
@@ -1360,25 +1360,28 @@ export class CallerWikiService {
         continue;
       }
       const publicItem = this.toPublicItem(item, evaluation.freshness, evaluation.evidence);
-      const match = evaluateSearchQuery(query, publicItem);
-      if (query.trim() !== "") {
-        const requiredMatches = Math.min(2, match.tokenCount);
-        if (!match.fullPhrase && match.distinctMatched < requiredMatches) {
-          continue;
-        }
-      }
       if (evaluation.freshness !== "fresh" && !includeStale) {
         excludedStaleCount += 1;
         continue;
       }
-      scored.push({ item: publicItem, score: match.score });
+      candidates.push(publicItem);
     }
-    scored.sort((left, right) => right.score - left.score || left.item.itemId.localeCompare(right.item.itemId));
+    let ordered: PublicItem[];
+    if (query.trim() === "") {
+      ordered = candidates.slice().sort((left, right) => left.itemId.localeCompare(right.itemId));
+    } else {
+      const index = new Bm25Index(candidates.map(documentFromPublicItem));
+      const byId = new Map(candidates.map((item) => [item.itemId, item]));
+      ordered = index
+        .search(query, { gate: true })
+        .map((match) => byId.get(match.itemId))
+        .filter((item): item is PublicItem => item !== undefined);
+    }
     return {
       query,
       principal: principal.id,
-      results: scored.map((entry) => entry.item),
-      total: scored.length,
+      results: ordered,
+      total: ordered.length,
       excludedStaleCount
     };
   }
