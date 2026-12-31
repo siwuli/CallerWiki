@@ -398,6 +398,83 @@ async function closeModal(): Promise<void> {
   await waitPage(`!document.querySelector("#modal-dialog")?.open`, "modal to close");
 }
 
+async function modalConfirmListenerCounts(): Promise<{ close: number; cancel: number }> {
+  const result = await browser.client.send("Runtime.evaluate", {
+    expression: `document.querySelector("#modal-dialog")`
+  });
+  const objectId = result.result?.objectId as string | undefined;
+  if (!objectId) {
+    return { close: -1, cancel: -1 };
+  }
+  const response = await browser.client.send("DOMDebugger.getEventListeners", { objectId });
+  const listeners = (response.listeners ?? []) as Array<{ type?: string }>;
+  return {
+    close: listeners.filter((listener) => listener.type === "close").length,
+    cancel: listeners.filter((listener) => listener.type === "cancel").length
+  };
+}
+
+async function exerciseRepeatedConfirmStaleClose(attempts = 25): Promise<void> {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    await click("#delete-doc-btn");
+    await waitPage(
+      `document.querySelector("#modal-dialog")?.open && document.querySelector("#confirm-ok")`,
+      `delete confirmation open for stale-close attempt ${attempt}`
+    );
+    // Let earlier queued events settle, then emit a close event while the
+    // dialog is actually open. A queued/stale close must be ignored.
+    await sleep(25);
+    const openListeners = await modalConfirmListenerCounts();
+    check(
+      `confirm: one close/cancel handler while open #${attempt}`,
+      openListeners.close === 1 && openListeners.cancel === 1
+    );
+    const ignoredWhileOpen = await evaluatePage(`(() => {
+      const dialog = document.querySelector("#modal-dialog");
+      dialog.dispatchEvent(new Event("close"));
+      return Boolean(dialog.open && document.querySelector("#confirm-ok") && document.querySelector("#confirm-cancel"));
+    })()`);
+    check(
+      `confirm: stale close ignored while dialog open #${attempt}`,
+      ignoredWhileOpen === true
+    );
+
+    // Queue a real close via cancel, then synchronously open the next confirm.
+    // The close event from the first dialog must not dismiss the second one.
+    await evaluatePage(`(() => {
+      const dialog = document.querySelector("#modal-dialog");
+      if (dialog.open) document.querySelector("#confirm-cancel")?.click();
+      document.querySelector("#delete-doc-btn")?.click();
+      return true;
+    })()`);
+    await sleep(30);
+    const survivedQueuedClose = await evaluatePage(`(() => {
+      const dialog = document.querySelector("#modal-dialog");
+      return Boolean(dialog.open && document.querySelector("#confirm-ok") && document.querySelector("#confirm-cancel"));
+    })()`);
+    check(
+      `confirm: reopened dialog survives queued close #${attempt}`,
+      survivedQueuedClose === true
+    );
+
+    await evaluatePage(`document.querySelector("#confirm-cancel")?.click(); true`);
+    await waitPage(`!document.querySelector("#modal-dialog")?.open`, `confirm cleanup ${attempt}`);
+    const closedListeners = await modalConfirmListenerCounts();
+    check(
+      `confirm: no close/cancel handler leak #${attempt}`,
+      closedListeners.close === 0 && closedListeners.cancel === 0
+    );
+  }
+
+  // Real close must still resolve the active confirmation and stay closed.
+  await click("#delete-doc-btn");
+  await waitPage(`document.querySelector("#modal-dialog")?.open && document.querySelector("#confirm-ok")`, "real close confirmation");
+  await closeModal();
+  await sleep(30);
+  const realCloseHonored = await evaluatePage(`!document.querySelector("#modal-dialog")?.open`);
+  check("confirm: real close remains honored", realCloseHonored === true);
+}
+
 async function login(username: string, password: string): Promise<void> {
   await setInput("#login-username", username);
   await setInput("#login-password", password);
@@ -653,6 +730,7 @@ async function main(): Promise<void> {
     ], { keepOpen: true });
     await click("#confirm-cancel");
     await waitPage(`!document.querySelector("#modal-dialog")?.open`, "delete confirmation cancel");
+    await exerciseRepeatedConfirmStaleClose();
 
     // Non-reviewer demo state: permissions and compile affordance stay intact.
     await client.navigate(`${demoServer.url}/`);

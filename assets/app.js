@@ -209,12 +209,14 @@
         if (modal.open) modal.close();
         resolve(value);
       }
-      function onClose() {
-        finish(false);
-      }
       function onCancel(event) {
         event.preventDefault();
         finish(false);
+      }
+      function onClose() {
+        // close events are queued; a stale event must not settle a dialog
+        // that is still open. A real close flips modal.open first.
+        if (!modal.open) finish(false);
       }
       openModal(
         title,
@@ -227,16 +229,7 @@
       $("#confirm-ok", modal).addEventListener("click", () => finish(true));
       $("#confirm-cancel", modal).addEventListener("click", () => finish(false));
       modal.addEventListener("cancel", onCancel);
-      window.setTimeout(() => {
-        if (settled) return;
-        if (!modal.open) {
-          finish(false);
-          return;
-        }
-        // Let any close event queued by the previous modal finish dispatching
-        // before this confirmation starts treating close as a user dismissal.
-        modal.addEventListener("close", onClose);
-      }, 100);
+      modal.addEventListener("close", onClose);
     });
   }
 
