@@ -1,0 +1,87 @@
+# Optional independent FNS overlay for CallerWiki.
+#
+# It adds FNS 3.7.2 as the single authoritative vault/auth service and a private
+# internal network. It does not add a default FNS account, password, vault or
+# token: obtain those through the one-time bootstrap in docs/fns-overlay.md.
+#
+# Start the stack from deploy/:
+#   docker compose -f compose.yaml -f compose.fns.yaml up -d --build
+#
+# FNS is published only on host loopback. Native FNS clients reach it via
+# the private TLS reverse proxy / private overlay network described in the docs.
+name: callerwiki
+
+services:
+  fns:
+    image: haierkeys/fast-note-sync-service:3.7.2
+    restart: unless-stopped
+    init: true
+    # Host directories must be pre-created and owned by 10001:10001; see the
+    # deployment runbook. The upstream process never starts as root here.
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+    # Only the loopback interface is published. Do not change this to 0.0.0.0,
+    # :: or network_mode: host. Remote clients must use the private TLS proxy.
+    ports:
+      - target: 9000
+        published: "${FNS_PUBLISHED_PORT:-19000}"
+        host_ip: "127.0.0.1"
+        protocol: tcp
+    environment:
+      TZ: ${TZ:-UTC}
+      LOG_CONSOLE_FILE_ENABLED: "false"
+    volumes:
+      # Rendered config.yaml contains FNS signing keys and is ignored by Git.
+      # It must be mode 0600 and owned by UID/GID 10001.
+      - type: bind
+        source: ${FNS_CONFIG_DIR:-./fns/config}
+        target: /fast-note-sync/config
+      - type: bind
+        source: ${FNS_DATA_DIR:-./fns/storage}
+        target: /fast-note-sync/storage
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
+    cpus: 1.0
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          (wget -q -O - http://127.0.0.1:9000/api/health 2>/dev/null ||
+          curl -fsS http://127.0.0.1:9000/api/health) |
+          grep -Eq '"status"[[:space:]]*:[[:space:]]*"healthy"'
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    networks:
+      - callerwiki-fns
+
+  callerwiki:
+    environment:
+      # Container-internal service name, never a browser/request-controlled URL.
+      CALLERWIKI_FNS_URL: http://fns:9000
+    depends_on:
+      fns:
+        condition: service_healthy
+    networks:
+      - callerwiki-internal
+      - callerwiki-fns
+
+networks:
+  # FNS has no public network and no outbound Internet path. CallerWiki keeps its
+  # existing network for the loopback publication and optional compiler egress.
+  callerwiki-fns:
+    driver: bridge
+    internal: true

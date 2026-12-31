@@ -20,6 +20,7 @@ This repository is a sanitized open-source release candidate. The final name, co
 - A hardened caller-only container image: non-root UID 10001, read-only root filesystem, dropped capabilities, loopback port publication, and owner-only secret mounts.
 - `/api/health/live` and `/api/health/ready` endpoints; compiler unavailability is reported without blocking caller MCP.
 - Offline backup, verification, and restore commands with a SHA-256 manifest and safe restore checks.
+- An optional FNS Compose overlay and configuration renderer for a separate user-managed FNS 3.7.2 service.
 
 ## Quick start
 
@@ -48,6 +49,7 @@ The default test command runs locally without real accounts, real credentials, e
 - Production mode fails closed without an initialized owner and a valid private FNS configuration.
 - Secrets come from the runtime environment or owner-only files; repository examples contain no usable credentials.
 - MCP authoring, proposals, review, and read-only access are separated into independently scoped bearer tokens.
+- The container examples publish ports only on host loopback; remote access requires an explicitly configured private TLS proxy or VPN.
 
 Demo principals and `--mode demo` are loopback-only development tools. They must not be used as production authentication. Read [the architecture guide](docs/architecture.md) and [the security policy](SECURITY.md) before exposing an instance beyond a trusted host.
 
@@ -71,6 +73,7 @@ Container and Compose examples live under `deploy/`. They are checked by static 
 - [Caller MCP operations and security](docs/caller-operations.md)
 - [Caller workflow and JSON templates](docs/caller-workflow.md)
 - [Backup, verification, and restore](docs/backup.md)
+- [Optional FNS Compose overlay](docs/fns-overlay.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
