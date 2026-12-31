@@ -37,7 +37,8 @@ The examples below are a staged deployment option for the public VPS.
 - Run the application's native FNS status/list/protocol probe from the private
   host and a native Obsidian Android/desktop client over HTTPS/WSS after the
   firewall policy is applied.
-- Confirm `/api/user/register`, `/api/admin/*`, `/api/token*`, `/api/share*`,
+- Confirm `/api/user/login`, `/api/user/change_password`,
+  `/api/user/register`, `/api/admin/*`, `/api/token*`, `/api/share*`,
   `/api/mcp*`, and direct `:8787`/`:19000` remain unreachable from the public
   Internet.
 

@@ -79,9 +79,10 @@ Demo principals and `--mode demo` are loopback-only development tools. They must
 - Generic Caddy, FRP, and CrowdSec examples are in `deploy/public-edge/`. The
   machine-readable FNS 3.7.2 public route allowlist is
   `deploy/public-edge/fns-route-allowlist.json`. Native clients use the
-  official `/api/user/sync` WebSocket endpoint; FNS registration,
+  official `/api/user/sync` WebSocket endpoint with a narrowly scoped token
+  issued privately. FNS public login and password change, registration,
   management, token management, sharing, backups, storage, git-sync, and
-  native MCP are excluded from the public allowlist.
+  native MCP are excluded from the default allowlist.
 - Run `npm run public-edge:check` for the static policy checks. The repository
   does not claim real Docker, Caddy, FRP, CrowdSec, FNS, or third-party client
   validation.

@@ -139,10 +139,23 @@ export function checkPublicEdgePolicy(rootDir: string): PublicEdgePolicyResult {
     allowlist.websocket.path !== undefined && allowedFnsPaths.includes(allowlist.websocket.path),
     "Caddyfile: FNS WebSocket path is in the GET allowlist"
   );
+  const publicUserAuthPaths = ["/api/user/login", "/api/user/change_password"];
+  for (const path of publicUserAuthPaths) {
+    check(!allowedFnsPaths.includes(path), `FNS public allowlist excludes ${path} by default`);
+  }
+  check(
+    !caddy.includes("@fns_user_post") &&
+      !allowlist.groups.some((group) => group.paths.some((path) => publicUserAuthPaths.includes(path))),
+    "FNS public allowlist has no login/password-change group"
+  );
+  check(
+    publicUserAuthPaths.every((path) => allowlist.deniedPrefixes.includes(path)),
+    "FNS route allowlist denies public login and password change"
+  );
   const deniedInAllowlist = allowedFnsPaths.filter((allowed) =>
     allowlist.deniedPrefixes.some((prefix) => allowed === prefix || allowed.startsWith(`${prefix}/`) || allowed.startsWith(prefix))
   );
-  check(deniedInAllowlist.length === 0, "FNS route allowlist excludes registration, management, tokens, shares, backup, storage, git-sync, MCP and WebGUI");
+  check(deniedInAllowlist.length === 0, "FNS route allowlist excludes public login/password change, registration, management, tokens, shares, backup, storage, git-sync, MCP and WebGUI");
   for (const excluded of allowlist.excludedExamples) {
     const exactPath = excluded.replace(/\/:[^/]+.*$/, "");
     if (allowedFnsPaths.includes(exactPath)) {

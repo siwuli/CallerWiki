@@ -338,7 +338,9 @@ No real FNS service was run by the local test suite.
 
 - The official WebSocket endpoint is **`GET /api/user/sync`**, not `/api/ws`
   or a separate port 9001. After HTTP Upgrade, the client's first
-  `Authorization|<token>` message authenticates the user.
+  `Authorization|<token>` message authenticates the user. Native WSS clients
+  must use a narrowly scoped token issued through a private FNS path; the public
+  edge does not provide login, password change, or token creation.
 - Native Obsidian plug-ins (desktop and Android share the official plug-in
   protocol) use `https://<FNS public host>` as the server. REST uses HTTPS and
   WebSocket automatically uses WSS when the certificate is trusted by Android
@@ -363,7 +365,6 @@ drift.
 |---|---|---|
 | GET | `/api/health`, `/api/version` | Unauthenticated read-only health/version metadata without user data |
 | GET | `/api/user/info`, `/api/user/sync`, `/api/vault` | User information, official WebSocket, and vault discovery; the latter two authenticate as described by the protocol |
-| POST | `/api/user/login`, `/api/user/change_password` | Login (requires the FNS WebGUI client scope) and password change; **registration is not included** |
 | GET/POST/DELETE | `/api/note` | Read, create/update, or delete notes with an authenticated user token |
 | GET | `/api/notes` | Paginated note list |
 | POST | `/api/note/rename` | Rename |
@@ -378,10 +379,16 @@ drift.
 | POST/DELETE | `/api/setting` | Create/update or delete settings |
 | POST | `/api/setting/rename` | Rename settings |
 
+Public login and password-change routes are intentionally absent from the
+default allowlist. Native WSS clients need a narrowly scoped token issued
+privately; FNS accounts, tokens, and password changes are managed through a
+private path, not through the public edge.
+
 **Explicitly excluded** (public requests should receive `404`):
 
-- `/api/user/register` (registration), `/api/user/auth/oidc/*`,
-  `/api/oauth/*`, `/api/webgui/config`
+- `/api/user/login` and `/api/user/change_password` (public FNS login and
+  password change), `/api/user/register` (registration),
+  `/api/user/auth/oidc/*`, `/api/oauth/*`, `/api/webgui/config`
 - `/api/admin/*` (configuration, user management, restart/upgrade/GC, WS
   clients/forced logout)
 - `/api/token`, `/api/tokens*`, `/api/token/:id/*` (FNS token management)
@@ -403,9 +410,10 @@ Why the policy matters:
 - User data routes require an FNS user token. FNS users, administrators,
   CallerWiki owners, and CallerWiki's FNS service token are independent.
   CallerWiki's internal service token does not need to traverse the public FNS
-  proxy; native clients use their own FNS accounts.
-- FNS administration, registration, and token management use only a private
-  VPN, loopback, or controlled management path. `render-config` continues to
+  proxy; native clients use their own FNS accounts and a narrowly scoped token
+  issued privately.
+- FNS administration, registration, public login/password change, and token
+  management use only a private VPN, loopback, or controlled management path. `render-config` continues to
   disable the `webgui-port`, `share-port`, and registration by default. The
   public proxy does not add or forge `X-Client: WebGui`; it preserves the
   native plug-in's client scope.
@@ -458,11 +466,12 @@ automated checks):
    ```
 
 5. Verify `https://<callerwiki-public-host>` and `https://<fns-public-host>`
-   from the public edge. Start with health checks and negative login tests,
-   then positive FNS native-protocol and CallerWiki MCP tests. Validate Caddy
-   with `caddy validate --config ... --adapter caddyfile` and reload it; use
-   the matching `frps verify`/`frpc verify` commands for the installed FRP
-   version.
+   from the public edge. Start with health checks and negative checks that
+   `/api/user/login`, `/api/user/change_password`, and `/api/user/register`
+   return `404`, then run positive FNS native-protocol and CallerWiki MCP tests.
+   Validate Caddy with `caddy validate --config ... --adapter caddyfile` and
+   reload it; use the matching `frps verify`/`frpc verify` commands for the
+   installed FRP version.
 6. For CrowdSec, follow `deploy/public-edge/crowdsec/README.md`: collect only
    Caddy logs and enforce decisions with a host firewall bouncer. Do not
    publish CrowdSec API or management ports.
@@ -474,8 +483,9 @@ Firewall principles (examples, not automatic changes):
   `18787/19001/8787/19000`.
 - Private host: `8787/19000` bind only to `127.0.0.1`; Compose publications
   never use `0.0.0.0`, `::`, or `network_mode: host`.
-- FNS 3.7.2 administration, registration, and tokens are not in the public
-  Caddy allowlist. Manage them through a loopback SSH tunnel or VPN.
+- FNS 3.7.2 administration, registration, public login/password change, and
+  tokens are not in the public Caddy allowlist. Manage them through a loopback
+  SSH tunnel or VPN.
 
 ## 8. Static policy checks and negative cases
 
@@ -489,9 +499,9 @@ checks that:
 - Caddy has no literal plaintext public site, keeps the admin API off, does
   not log credentials, exposes only `/`, `/assets/app.css`, `/assets/app.js`,
   `/api/*`, and `/mcp` for CallerWiki, matches the JSON FNS allowlist exactly,
-  denies unmatched paths on both hosts, and excludes registration,
-  management, tokens, shares, backups, storage, git-sync, native MCP, and
-  WebGUI routes;
+  denies unmatched paths on both hosts, and excludes public login and
+  password change, registration, management, tokens, shares, backups, storage,
+  git-sync, native MCP, and WebGUI routes;
 - FRP binds its proxy listener to loopback, enables TLS, allows only
   `18787/19001`, never maps `8787/19000` directly to a public port, and takes
   its token from the environment template;
@@ -500,9 +510,9 @@ checks that:
   that match Caddy's output.
 
 `tests/p4-public-edge-policy.test.ts` mutates the templates (public host IP,
-added port, registration/management route, removed `404`, wildcard proxy,
-credential logging, direct FRP port) and asserts that the policy rejects each
-change.
+added port, public login/password-change route, registration/management route,
+removed `404`, wildcard proxy, credential logging, direct FRP port) and asserts
+that the policy rejects each change.
 
 ## 9. Validation plan and limits
 
@@ -542,16 +552,18 @@ real model requests.
 2. `caddy validate`, FRP `verify`, certificates/ACME/DNS, Caddy log
    redaction, CrowdSec decisions, and the firewall bouncer.
 3. From the public network, confirm that `8787/19000/18787/19001/7000` are
-   unreachable and that FNS `/api/user/register`, `/api/admin/*`,
-   `/api/token*`, `/api/share*`, `/api/mcp*`, and `/api/webgui/*` all return
-   `404`; confirm non-allowlisted CallerWiki paths also return `404`.
+   unreachable and that FNS `/api/user/login`, `/api/user/change_password`,
+   `/api/user/register`, `/api/admin/*`, `/api/token*`, `/api/share*`,
+   `/api/mcp*`, and `/api/webgui/*` all return `404`; confirm non-allowlisted
+   CallerWiki paths also return `404`.
 4. Negative tests for Host/Forwarded/Origin spoofing, left-most XFF spoofing,
    duplicate cookies, missing CSRF, login throttling with `Retry-After`, and
    consistent responses for unknown accounts.
 5. With a real FNS 3.7.2 instance, disable registration, create an isolated
-   user and vault, then connect desktop and Android Obsidian clients using
-   HTTPS + WSS at `/api/user/sync`. Verify notes, attachments, and reconnect
-   behavior; keep management on a private path.
+   user and vault, and issue a narrowly scoped token through a private path.
+   Then connect desktop and Android Obsidian clients using HTTPS + WSS at
+   `/api/user/sync`. Verify notes, attachments, and reconnect behavior; keep
+   login, password change, and management on a private path.
 6. With a compatible external MCP client, use publicly exposed minimally
    scoped bearer tokens for read, source write, proposal, and independent
    review. Verify that revocation takes effect immediately and MFA does not
@@ -592,8 +604,9 @@ Unverified items and limits:
 - No passkey/WebAuthn support; TOTP is opt-in. Losing all MFA material without
   access to local data and the account password has no remote recovery path;
   this is a security boundary, not a defect.
-- FNS native MCP, administration, registration, token management, shares,
-  backups, storage, and git-sync are not public. Any future need for one of
+- FNS native MCP, administration, registration, public login and password
+  change, token management, shares, backups, storage, and git-sync are not
+  public. Any future need for one of
   them requires a separate review and allowlist/test change; do not open
   `/api/*` broadly.
 - Real certificates/ACME, CrowdSec hub downloads, mobile trust chains, and

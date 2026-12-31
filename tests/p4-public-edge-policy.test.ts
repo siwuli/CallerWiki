@@ -46,8 +46,26 @@ test("P4 public-edge policy: public ports, wildcard trust, route escape and plai
     [
       "registration added to FNS allowlist",
       "deploy/public-edge/Caddyfile.example",
-      (text) => text.replace("path /api/user/login /api/user/change_password", "path /api/user/login /api/user/register"),
-      /exact FNS POST|allowlist excludes/
+      (text) => text.replace("path /api/user/info /api/user/sync /api/vault", "path /api/user/info /api/user/sync /api/vault /api/user/register"),
+      /exact FNS GET|allowlist excludes|unexpectedly includes/
+    ],
+    [
+      "public login added to FNS allowlist JSON",
+      "deploy/public-edge/fns-route-allowlist.json",
+      (text) => text.replace(
+        '"paths": ["/api/user/info", "/api/user/sync", "/api/vault"]',
+        '"paths": ["/api/user/info", "/api/user/sync", "/api/vault", "/api/user/login"]'
+      ),
+      /no login\/password-change group|unexpectedly includes/
+    ],
+    [
+      "public password change added to Caddy allowlist",
+      "deploy/public-edge/Caddyfile.example",
+      (text) => text.replace(
+        "path /api/user/info /api/user/sync /api/vault",
+        "path /api/user/info /api/user/sync /api/vault /api/user/change_password"
+      ),
+      /excludes \/api\/user\/change_password|unexpectedly includes/
     ],
     [
       "management added to FNS allowlist",

@@ -88,8 +88,10 @@
 
 	# Exact FNS 3.7.2 public protocol allowlist. The same data is recorded in
 	# fns-route-allowlist.json and checked by scripts/check-public-edge-policy.ts.
-	# Registration, WebGUI/management, tokens, shares, backups, storage, git-sync,
-	# FNS native MCP, history modify operations and recycle-clear are excluded.
+	# Public login and password-change routes are excluded by default: native WSS
+	# clients need a narrowly scoped token issued privately. Registration,
+	# WebGUI/management, tokens, shares, backups, storage, git-sync, FNS native
+	# MCP, history modify operations and recycle-clear are excluded.
 	@fns_health {
 		method GET
 		path /api/health /api/version
@@ -98,10 +100,8 @@
 		method GET
 		path /api/user/info /api/user/sync /api/vault
 	}
-	@fns_user_post {
-		method POST
-		path /api/user/login /api/user/change_password
-	}
+	# Native WSS uses a privately issued narrowly scoped token; there is no
+	# public login or password-change matcher.
 	@fns_notes_get {
 		method GET
 		path /api/note /api/notes
@@ -166,9 +166,6 @@
 		import fns_proxy
 	}
 	handle @fns_user_get {
-		import fns_proxy
-	}
-	handle @fns_user_post {
 		import fns_proxy
 	}
 	handle @fns_notes_get {

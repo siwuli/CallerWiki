@@ -3,7 +3,7 @@
   "websocket": {
     "method": "GET",
     "path": "/api/user/sync",
-    "note": "Obsidian/Android FNS plugin WSS endpoint; upstream authenticates in the first WebSocket message with Authorization|<login token>."
+    "note": "Obsidian/Android FNS plugin WSS endpoint; upstream authenticates in the first WebSocket message. Native clients need a narrowly scoped token issued privately; public login and password-change routes are excluded by default."
   },
   "groups": [
     {
@@ -15,11 +15,6 @@
       "matcher": "@fns_user_get",
       "method": "GET",
       "paths": ["/api/user/info", "/api/user/sync", "/api/vault"]
-    },
-    {
-      "matcher": "@fns_user_post",
-      "method": "POST",
-      "paths": ["/api/user/login", "/api/user/change_password"]
     },
     {
       "matcher": "@fns_notes_get",
@@ -105,11 +100,15 @@
     "/api/token",
     "/api/tokens",
     "/api/user/auth",
+    "/api/user/change_password",
+    "/api/user/login",
     "/api/user/register",
     "/api/version/probe",
     "/api/webgui"
   ],
   "excludedExamples": [
+    "/api/user/change_password",
+    "/api/user/login",
     "/api/user/register",
     "/api/admin/config",
     "/api/tokens",
