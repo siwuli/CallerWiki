@@ -1,31 +1,33 @@
 # CallerWiki
 
-CallerWiki is a working project name for an evidence-first, self-hosted wiki. It keeps human-authored Markdown and derived knowledge separate: sources have stable IDs and immutable revisions, while generated or proposed knowledge stays pending until it is backed by verifiable citations and explicitly reviewed.
+CallerWiki 是一个以证据为先的自托管 Wiki 项目名称。它把人读 Markdown 与派生知识分开保存：来源具有稳定 ID 和不可变修订，而生成或提议的知识在获得可核验引用并由人工显式审核之前始终处于待审状态。
 
-The default caller-model workflow does not require a server-side model API key. A compatible MCP client supplies its own model and connects to `/mcp` with a minimally scoped bearer token.
+默认的调用方模型工作流不需要服务器端模型 API key。兼容的 MCP 客户端自行提供模型，并使用最小权限的 bearer token 连接 `/mcp`。
 
-CallerWiki is an open-source, self-hosted knowledge base maintained by siwuli. The included demonstration data is entirely synthetic; no personal deployment data is bundled.
+CallerWiki 是由 siwuli 维护的开源、自托管知识库。仓库包含的演示数据全部为合成内容，不包含任何个人部署数据。
 
-## Current capabilities
+## 当前能力
 
-- Stable Markdown document IDs with immutable revisions and conflict detection.
-- Layered knowledge: human-authored sources, pending candidates, versioned published items, and withdrawal tombstones.
-- Scope checks and evidence-bound review; a deterministic mock compiler for offline demos.
-- Read-only stdio MCP tools and a synthetic fixture vault.
-- Owner bootstrap, scrypt-based password storage, hashed bearer tokens, CSRF/Origin/Host checks, and a responsive web UI.
-- Optional FNS 3.7.2 adapter for conditional source writes and consistent snapshots.
-- Empty FNS pages are handled as empty pages; repeated pagination and per-note revision checks detect drift.
-- An optional review-gated compiler adapter with per-revision egress consent and quarantine for unsafe or invalid candidates. The upstream compiler is not bundled.
-- Caller-model MCP over stateless Streamable HTTP JSON at `POST /mcp`, with separate author, proposal, and review capabilities. No server-side model or API key is required for this workflow.
-- A hardened caller-only container image: non-root UID 10001, read-only root filesystem, dropped capabilities, loopback port publication, and owner-only secret mounts.
-- `/api/health/live` and `/api/health/ready` endpoints; compiler unavailability is reported without blocking caller MCP.
-- Offline backup, verification, and restore commands with a SHA-256 manifest and safe restore checks.
-- An optional FNS Compose overlay and configuration renderer for a separate user-managed FNS 3.7.2 service.
-- A secret-free credential inventory schema and an offline validator that never reads SSH settings or secret values.
+- 稳定的 Markdown 文档 ID、不可变修订与冲突检测。
+- 分层知识：人读来源、待审候选、版本化已发布知识项和撤回墓碑。
+- 访问范围校验与证据绑定审核；用于离线演示的确定性 mock 编译器。
+- 只读 stdio MCP 工具与合成 fixture 数据仓。
+- owner 引导、scrypt 密码存储、哈希化 bearer token、CSRF/Origin/Host 校验以及响应式 Web 界面。
+- 可选 FNS 3.7.2 适配器，用于条件写源与完整一致快照。
+- 将 FNS 空页按空页处理；重复分页读取与逐笔记 revision 校验可发现漂移。
+- 可选的审核门禁编译器适配器，包含逐修订出站同意以及对不安全或非法候选的隔离。上游编译器不随仓库分发。
+- 通过 `POST /mcp` 提供无状态 Streamable HTTP JSON 调用方模型 MCP，并将作者、提案与审核能力分开授权。该工作流不需要服务器端模型或 API key。
+- 加固的 caller-only 容器镜像：非 root UID 10001、只读根文件系统、移除 capabilities、仅发布到回环地址，并以仅属主可访问的方式挂载 secret。
+- `/api/health/live` 与 `/api/health/ready` 端点；编译器不可用时显式报告，但不会阻塞调用方 MCP。
+- 带 SHA-256 清单与安全恢复校验的离线备份、验证和恢复命令。
+- 可选的 FNS Compose overlay 与配置渲染器，用于部署方自行管理的独立 FNS 3.7.2 服务。
+- 无秘密的凭据清单 schema 与离线校验器，不读取 SSH 设置或 secret 值。
+- 默认使用本地 BM25、可选出站 OpenAI 兼容向量的混合检索：中文二元组、技术标识符与数字、字段级 TF/DF/IDF、独立 exact 评分、RRF 融合、AES-256-GCM 加密缓存以及明确的模式与回退状态。远程出站默认全部关闭。
+- 更紧凑的响应式界面文案，以及桌面侧栏和移动端底部导航中的文档、AI 知识直接入口。
 
-## Quick start
+## 快速开始
 
-Requirements: Node.js 24 or newer and Git. The core runtime has no third-party npm dependencies.
+要求 Node.js 24 或更高版本以及 Git。核心运行时没有第三方 npm 依赖。
 
 ```sh
 npm run seed
@@ -33,94 +35,80 @@ npm run compile
 npm run start
 ```
 
-The demo commands use only the synthetic vault in `fixtures/demo-vault`. They write runtime state below `runtime/`, which is ignored by Git. Open `http://127.0.0.1:8787` after starting the demo server.
+演示命令只使用 `fixtures/demo-vault` 中的合成数据仓，运行状态写入被 Git 忽略的 `runtime/`。启动演示服务后打开 `http://127.0.0.1:8787`。
 
 ```sh
 npm test
 ```
 
-The default test command runs locally without real accounts, real credentials, external model calls, or private services.
-See [the verification guide](docs/verification.md) for the complete reproducible check list and the limits of what it proves.
+默认测试命令完全在本地运行，不使用真实账户、真实凭据、外部模型调用或私有服务。
+完整复现检查清单及其证明范围见[验证指南](docs/verification.md)。
 
+## 安全模型
 
-## Security model
+- 核心测试套件只使用回环服务、合成身份和合成数据。
+- 不提交真实用户数据、本机 secret、日志、截图或环境文件。
+- 已发布知识始终绑定证据和版本；过期候选不能绕过审核。
+- 撤回会生成墓碑，不能从历史版本重新复活旧内容。
+- 生产模式在缺少已初始化 owner 或有效私有 FNS 配置时失败关闭。
+- Secret 来自运行期环境或仅属主可访问的文件；仓库示例不包含可用凭据。
+- MCP 作者、提案、审核与只读访问使用分别授权的最小权限 bearer token。
+- 容器示例只将端口发布到宿主机回环地址；远程访问需要部署方显式配置的私有 TLS 反向代理或 VPN。
 
-- The core test suite uses only loopback services, synthetic identities, and synthetic data.
-- No real user data, local secrets, logs, screenshots, or environment files are committed.
-- Published knowledge remains evidence-bound and versioned; stale candidates cannot bypass review.
-- Withdrawals create tombstones and do not resurrect prior content from version history.
-- Production mode fails closed without an initialized owner and a valid private FNS configuration.
-- Secrets come from the runtime environment or owner-only files; repository examples contain no usable credentials.
-- MCP authoring, proposals, review, and read-only access are separated into independently scoped bearer tokens.
-- The container examples publish ports only on host loopback; remote access requires an explicitly configured private TLS proxy or VPN.
+演示主体与 `--mode demo` 仅用于回环开发，不能作为生产认证。在可信主机之外暴露实例前，请阅读[架构指南](docs/architecture.md)和[安全策略](SECURITY.md)。
 
-Demo principals and `--mode demo` are loopback-only development tools. They must not be used as production authentication. Read [the architecture guide](docs/architecture.md) and [the security policy](SECURITY.md) before exposing an instance beyond a trusted host.
+## 混合检索：BM25 与可选向量
 
-## Public HTTPS edge, opt-in MFA, and FNS routes
+- 默认启动和默认容器部署保持纯本地 BM25，不调用任何嵌入服务。`search`、HTTP 与 MCP 响应始终包含 `searchMode` 与 `searchStatus`；向量未配置、出站未授权、索引为空或上游失败时明确标记回退原因。
+- BM25 实际使用语料 TF、DF/IDF 和文档长度归一化；中文按重叠二元组索引，Latin 技术标识符与数字保持完整 token；完整 key、短语和技术标识符另计 exact 层级，同分时按 `itemId` 确定性排序。
+- 可选 dense 检索使用部署方选择的 OpenAI 兼容 `POST /embeddings` 端点，配置项为 `CALLERWIKI_EMBEDDING_BASE_URL`、`CALLERWIKI_EMBEDDING_MODEL`、`CALLERWIKI_EMBEDDING_DIMENSIONS` 与仅属主可访问的 `CALLERWIKI_EMBEDDING_API_KEY_FILE`。总出站、已发布知识出站和查询出站三个许可分别默认关闭。
+- 仅发送经过授权、`appliesTo`、发布状态与新鲜度过滤后的已发布 AI 知识字段；不发送原始 Markdown、证据摘录、附件或待审/撤回内容。疑似密钥样式的查询或知识在出站前阻断。
+- 向量缓存使用 AES-256-GCM 与仅属主可访问的密钥，按知识项、版本、内容哈希以及 provider/model/dimensions/配置指纹区分；更新、撤回、stale、超长或模型变更不会复用旧向量。
+- 词法与向量结果使用 RRF 融合；仅向量命中的释义候选须达到阈值后进入结果。完整架构、配置、API/CLI、可选 Compose overlay 和回滚步骤见[混合检索指南](docs/hybrid-retrieval.md)。
 
-- The optional public-edge overlay (`deploy/compose.public-edge.yaml`)
-  requires an explicit canonical HTTPS origin, trusted-proxy CIDR, secure
-  cookies, and Host/Origin allowlists. Missing or inconsistent values fail
-  closed. Loopback/private operation keeps the existing
-  `callerwiki_session` behavior.
-- Optional TOTP is enabled with `deploy/compose.mfa.yaml` and a restricted
-  `secrets/mfa_key` file. Enrollment must be confirmed before MFA becomes
-  active; recovery codes are single-use, and local reset requires access to the
-  private host and account password.
-- Authenticated users can change their password from Account Settings. The
-  change requires the current password and, when MFA is enrolled, a current TOTP
-  code or unused recovery code. Success revokes all browser sessions and
-  outstanding MFA challenges, keeps existing scoped API/MCP tokens, and returns
-  to the login page. Operators can run `auth-password-rotate` locally; the
-  current password and MFA factor come from restricted environment variables or
-  owner-only files, and the new password is accepted only through
-  `CALLERWIKI_NEW_PASSWORD` or `CALLERWIKI_NEW_PASSWORD_FILE`, never a
-  command-line argument.
-- Generic Caddy, FRP, and CrowdSec examples are in `deploy/public-edge/`. The
-  machine-readable FNS 3.7.2 public route allowlist is
-  `deploy/public-edge/fns-route-allowlist.json`. Native clients use the
-  official `/api/user/sync` WebSocket endpoint with a narrowly scoped token
-  issued privately. FNS public login and password change, registration,
-  management, token management, sharing, backups, storage, git-sync, and
-  native MCP are excluded from the default allowlist.
-- Run `npm run public-edge:check` for the static policy checks. The repository
-  does not claim real Docker, Caddy, FRP, CrowdSec, FNS, or third-party client
-  validation.
-- See [the public HTTPS hardening guide](docs/public-https-hardening.md) and
-  [the acceptance record](docs/public-hardening-acceptance.md).
+## 公网 HTTPS 入口、可选 MFA 与 FNS 路由
 
-## Optional external compiler
+- 可选的公网入口 overlay（`deploy/compose.public-edge.yaml`）要求显式配置规范 HTTPS origin、可信代理 CIDR、安全 Cookie 以及 Host/Origin allowlist。缺失或不一致的值会失败关闭。回环或私有环境继续使用既有的 `callerwiki_session` 行为。
+- 可选 TOTP 通过 `deploy/compose.mfa.yaml` 和受限的 `secrets/mfa_key` 文件启用。MFA 只有在确认注册后才生效；恢复码为单次使用，本地重置需要访问私有主机和账户密码。
+- 已登录用户可以在账户设置中修改密码。修改要求当前密码；已启用 MFA 时还必须提供当前 TOTP 验证码或一个未使用的恢复码。成功后撤销全部浏览器会话和未完成的 MFA 挑战，保留既有的 scoped API/MCP token，并返回登录页。运维人员可在本机运行 `auth-password-rotate`；当前密码与 MFA 因素只来自受限环境变量或仅属主可访问的文件，新密码只能通过 `CALLERWIKI_NEW_PASSWORD` 或 `CALLERWIKI_NEW_PASSWORD_FILE` 提供，不能作为命令行参数传入。
+- `deploy/public-edge/` 中提供通用 Caddy、FRP 与 CrowdSec 示例。机器可读的 FNS 3.7.2 公网路由 allowlist 为 `deploy/public-edge/fns-route-allowlist.json`。原生客户端使用官方 `/api/user/sync` WebSocket 端点以及私下签发的窄权限 token。FNS 公网登录、修改密码、注册、管理、token 管理、分享、备份、存储、git-sync 和原生 MCP 均不在默认 allowlist 中。
+- 运行 `npm run public-edge:check` 可执行静态策略检查。仓库不声称已完成真实 Docker、Caddy、FRP、CrowdSec、FNS 或第三方客户端验证。
+- 参见[公网 HTTPS 加固指南](docs/public-https-hardening.md)与[验收记录](docs/public-hardening-acceptance.md)。
 
-The repository does not bundle, install, or redistribute the upstream compiler, its dependency tree, or any SDK. The source adapter targets a separately supplied `llm-wiki-compiler` 1.8.0 CLI. Review the upstream package and all of its transitive license terms before installing it.
+## 可选外部编译器
 
-Real-runtime compiler tests run only when a compatible CLI is supplied through `CALLERWIKI_COMPILER_CLI_PATH` or installed at `compiler-runtime/node_modules/llm-wiki-compiler/dist/cli.js`. Otherwise those tests report as skipped; the core caller workflow and its tests do not depend on the compiler.
+仓库不打包、安装或再分发上游编译器、其依赖树或任何 SDK。源码适配器面向单独提供的 `llm-wiki-compiler` 1.8.0 CLI。安装前请审查上游包及其全部传递依赖的许可证条款。
 
-See [the compiler guide](docs/compiler-operations.md) for the environment contract, consent flow, and limitations.
+真实运行时编译器测试只有在通过 `CALLERWIKI_COMPILER_CLI_PATH` 提供兼容 CLI，或将其安装于 `compiler-runtime/node_modules/llm-wiki-compiler/dist/cli.js` 时才会运行。否则这些测试显示为跳过；核心调用方工作流及其测试不依赖编译器。
 
-## Container templates
+环境变量约定、同意流程与限制见[编译器指南](docs/compiler-operations.md)。
 
-Container and Compose examples live under `deploy/`. They are checked by static tests in this candidate, but this workspace does not claim a real Docker, TLS, FNS, or third-party client verification. Review [the deployment guide](docs/deployment.md) and adapt every address, secret path, and allowlist to your private environment.
+## 容器模板
 
-## Documentation
+容器与 Compose 示例位于 `deploy/`。它们由当前仓库中的静态测试检查，但本工作区不声称已完成真实 Docker、TLS、FNS 或第三方客户端验证。请阅读[部署手册](docs/deployment.md)，并将每个地址、secret 路径和 allowlist 调整为适合部署方隔离环境的配置。
 
-- [Architecture and data model](docs/architecture.md)
-- [FNS integration and token handling](docs/fns-operations.md)
-- [Optional external compiler integration](docs/compiler-operations.md)
-- [Caller MCP operations and security](docs/caller-operations.md)
-- [Caller workflow and JSON templates](docs/caller-workflow.md)
-- [Backup, verification, and restore](docs/backup.md)
-- [Optional FNS Compose overlay](docs/fns-overlay.md)
-- [Secret-free credential inventory](docs/credential-inventory.md)
-- [Deployment runbook](docs/deployment.md)
-- [Public HTTPS hardening and opt-in MFA](docs/public-https-hardening.md)
-- [Public hardening acceptance record](docs/public-hardening-acceptance.md)
-- [MCP client setup and verification](docs/caller-mcp.md)
-- [Reproducible verification and limitations](docs/verification.md)
-- [Changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [Third-party notices](THIRD_PARTY_NOTICES.md)
+## 文档
 
-## License
+- [架构与数据模型](docs/architecture.md)
+- [FNS 集成与 token 处理](docs/fns-operations.md)
+- [可选外部编译器集成](docs/compiler-operations.md)
+- [调用方 MCP 运维与安全](docs/caller-operations.md)
+- [调用方工作流与 JSON 模板](docs/caller-workflow.md)
+- [混合检索：BM25 与可选向量](docs/hybrid-retrieval.md)
+- [界面文案与密度规则](docs/ui-copy-style.md)
+- [备份、验证与恢复](docs/backup.md)
+- [可选 FNS Compose overlay](docs/fns-overlay.md)
+- [无秘密凭据清单](docs/credential-inventory.md)
+- [部署手册](docs/deployment.md)
+- [公网 HTTPS 加固与可选 MFA](docs/public-https-hardening.md)
+- [公网加固验收记录](docs/public-hardening-acceptance.md)
+- [MCP 客户端配置与验证](docs/caller-mcp.md)
+- [可复现验证与限制](docs/verification.md)
+- [变更记录](CHANGELOG.md)
+- [参与贡献](CONTRIBUTING.md)
+- [安全策略](SECURITY.md)
+- [第三方声明](THIRD_PARTY_NOTICES.md)
 
-The original CallerWiki source is licensed under the MIT License in [LICENSE](LICENSE). Third-party components, services and upstream projects retain their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before distributing a build or enabling an optional integration.
+## 许可证
+
+原始 CallerWiki 源码采用 [LICENSE](LICENSE) 中的 MIT License。第三方组件、服务和上游项目保留各自条款；在分发构建产物或启用可选集成前，请阅读 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
