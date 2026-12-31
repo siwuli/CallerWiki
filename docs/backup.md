@@ -1,29 +1,16 @@
-# Backup, Verification, and Restore
+# 备份、验证与恢复
 
-CallerWiki includes an offline backup utility for its own data directory. It
-does not perform live hot backups, and it is not a backup of the separate FNS
-authority. Use a storage-layer consistent snapshot in addition to this tool if
-continuous operation is required.
+CallerWiki 提供用于自身数据目录的离线备份工具。它不执行在线热备份，也不是独立 FNS 权威来源的备份。如果需要持续运行，请同时使用存储层一致快照。
 
-## What is covered
+## 覆盖范围
 
-The data directory contains `vault/` and `.callerwiki-state/`. A backup includes
-the synchronized mirror, immutable snapshots, candidates, review state,
-authentication hashes, source/item history, and protected attachment blobs. It
-can contain sensitive content and authentication records even though no raw
-tokens are intentionally stored. Protect the backup with the same care as the
-running data volume.
+数据目录包含 `vault/` 与 `.callerwiki-state/`。备份包含同步镜像、不可变快照、候选、审核状态、认证哈希、来源/知识项历史以及受保护附件 blob。即使不会主动保存原始 token，备份仍可能包含敏感内容和认证记录。请以保护运行数据卷同等的谨慎程度保护备份。
 
-FNS configuration, signing keys, its source vault, database, and attachment
-authority must be backed up separately by the FNS operator. Restoring
-CallerWiki does not restore FNS, and a CallerWiki mirror is not an authoritative
-FNS backup.
+FNS 配置、签名密钥、其来源 vault、数据库和附件权威必须由 FNS 运维人员单独备份。恢复 CallerWiki 不会恢复 FNS，CallerWiki 镜像也不是权威 FNS 备份。
 
-## Commands
+## 命令
 
-Stop CallerWiki before backing up, or ensure a storage snapshot is consistent.
-The tool refuses a data directory with an active lock. Choose an output
-directory that is new or empty and does not overlap the data directory.
+备份前请停止 CallerWiki，或确保存在一致的存储快照。工具会拒绝带有活动锁的数据目录。请选择新建或为空、且不与数据目录重叠的输出目录。
 
 ```sh
 node scripts/backup.ts backup --data <data-dir> --out <new-backup-dir>
@@ -31,38 +18,21 @@ node scripts/backup.ts verify --backup <backup-dir>
 node scripts/backup.ts restore --backup <backup-dir> --data <new-restore-dir>
 ```
 
-`backup` writes a `manifest.json` containing the format version, creation time,
-relative path, byte count, and SHA-256 for every file. Runtime lock files and
-`*.tmp` files are not included. Symlinks and unsupported entry types cause a
-failure rather than an incomplete backup.
+`backup` 会写入 `manifest.json`，其中包含格式版本、创建时间、相对路径、字节数和每个文件的 SHA-256。运行期锁文件和 `*.tmp` 文件不包含在内。符号链接和不支持的条目类型会导致失败，而不是产生不完整备份。
 
-`verify` validates the manifest shape, relative paths, counts, sizes, and every
-file hash. It rejects traversal, absolute paths, duplicate entries, missing
-files, and extra files. `restore` first verifies the backup, then writes only to
-a new or empty destination and rechecks the restored content. It never
-overwrites an existing data directory.
+`verify` 校验 manifest 结构、相对路径、计数、大小和每个文件哈希。它会拒绝路径穿越、绝对路径、重复条目、缺失文件和多余文件。`restore` 会先验证备份，然后只写入新建或空的目标目录，并再次检查恢复后的内容。它绝不会覆盖已有数据目录。
 
-## Restore drill
+## 恢复演练
 
-1. Stop CallerWiki and preserve the current data volume as a rollback point.
-2. Restore into an isolated empty directory.
-3. Verify the restored directory with a read-only FNS synchronization, the
-   service health checks, an owner login, and key read-only queries.
-4. Only after those checks succeed, switch the production data volume. Keep
-   the previous volume until the new one is accepted.
+1. 停止 CallerWiki，并把当前数据卷保留为回滚点。
+2. 恢复到隔离的空目录。
+3. 使用只读 FNS 同步、服务健康检查、owner 登录和关键只读查询验证恢复后的目录。
+4. 只有上述检查成功后，才切换生产数据卷。在新卷被接受之前保留旧卷。
 
-An older CallerWiki backup can contain knowledge that was published at that
-time and later withdrawn. Restoring the backup does not restore FNS history and
-must not be treated as approval to republish withdrawn claims. Review the
-restored review state and reconcile it with the current FNS authority before
-serving it. Retain item versions and tombstones for audit; do not resurrect
-withdrawn statements from historical versions.
+较早的 CallerWiki 备份可能包含当时已发布、后来已撤回的知识。恢复备份不会恢复 FNS 历史，也不能视为允许重新发布已撤回声明。服务该恢复数据前，请检查恢复后的审核状态并与当前 FNS 权威来源对账。保留知识项版本和墓碑用于审计，不要从历史版本复活已撤回声明。
 
-## Verification limits
+## 验证限制
 
-The automated tests cover manifest generation, hash verification, overlap and
-traversal rejection, symlink handling, and restore to an isolated directory.
-They do not prove compatibility with real Docker volumes, FNS storage,
-attachments managed by FNS, or a complete disaster-recovery exercise.
+自动化测试覆盖 manifest 生成、哈希校验、重叠与路径穿越拒绝、符号链接处理和恢复到隔离目录。它们不证明与真实 Docker 卷、FNS 存储、FNS 管理的附件或完整灾备演练兼容。
 
-See [the FNS guide](fns-operations.md) for the separate FNS authority boundary.
+独立 FNS 权威边界参见 [FNS 指南](fns-operations.md)。

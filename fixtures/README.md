@@ -1,18 +1,13 @@
-# Synthetic Demo Vault
+# 合成演示数据仓
 
-Everything in this directory is synthetic. The notes, attachments, people,
-teams, products, organizations, ports, amounts, versions, tickets, and
-credentials are invented for software testing and UI demonstrations. None of
-it describes a real person, organization, system, account, or financial record.
+本目录中的所有内容均为合成数据。笔记、附件、人物、团队、产品、组织、端口、金额、版本、工单和凭据都是为了软件测试与界面演示而虚构的，不对应任何真实人物、组织、系统、账户或财务记录。
 
-The vault deliberately contains:
+数据仓刻意包含：
 
-- fictional names such as Aurora, Beacon, and Cobalt, each with its own scope;
-- Markdown notes with stable IDs, revisions, evidence claims, relationships,
-  and duplicate titles in different scopes;
-- a text checklist, a small CSV, and an authored SVG topology illustration;
-- one note that describes a clearly synthetic test-only marker so that secret
-  scanning, redaction, and quarantine behavior can be exercised.
+- 虚构名称，例如 Aurora、Beacon 和 Cobalt，各自拥有独立访问范围；
+- 带有稳定 ID、修订、证据声明、关系和不同范围内重复标题的 Markdown 笔记；
+- 一个文本检查清单、一个小型 CSV 文件以及一幅编写的 SVG 拓扑图；
+- 一篇带有明显合成测试标记的笔记，用于验证密钥扫描、脱敏和隔离行为。
 
-The fake marker is not a credential. Do not replace it with anything usable.
-See [LICENSE](../LICENSE) and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+该测试标记不是凭据。不要将其替换为任何可用值。
+参见 [LICENSE](../LICENSE) 与 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。

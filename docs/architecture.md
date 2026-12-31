@@ -1,110 +1,53 @@
-# Architecture and Data Model
+# 架构与数据模型
 
-CallerWiki separates **human-authored sources** from **derived knowledge**.
-The core does not perform retrieval-augmented generation over raw notes. It
-stores explicit, reviewable claims with citations, versions, scopes, and
-withdrawal state.
+CallerWiki 将**人读来源**与**派生知识**分开。核心不会直接对原始笔记执行检索增强生成；它保存显式、可审核的声明，并为声明绑定引用、版本、访问范围和撤回状态。
 
-## Layers
+## 分层
 
-1. **Source documents** are Markdown files with frontmatter for a stable `id`,
-   `title`, `type`, `access`, `appliesTo`, and optional attachment references.
-   Attachments are human-facing files and are not returned as raw content to
-   knowledge readers.
-2. **Source snapshots** are immutable records keyed by document ID and revision.
-   Each records normalized Markdown, content hash, metadata, attachment hashes,
-   and whether the change was a create, update, rename, or delete. A deleted
-   source leaves a tombstone revision.
-3. **Candidates** are proposed changes to knowledge. They contain an operation
-   (`upsert` or `withdraw`), a stable item anchor, statement, `appliesTo`,
-   evidence, base source revisions, base item version, checks, and quarantine
-   reasons. Candidates are never visible to read-only search.
-4. **Published items** are versioned facts, relations, or manuals. Each points
-   to immutable versions and records the reviewer decision. Withdrawal creates
-   a new tombstone version and clears current statement and evidence while
-   preserving audit history.
-5. **Audit records** record source writes, review decisions, approvals,
-   withdrawals, and relevant security events without storing raw secrets or
-   full conversation content.
+1. **来源文档**是带有 frontmatter 的 Markdown 文件，frontmatter 包含稳定 `id`、`title`、`type`、`access`、`appliesTo` 以及可选附件引用。附件是面向人类的文件，不会作为原始内容返回给知识读取方。
+2. **来源快照**是以文档 ID 和修订为键的不可变记录。每条记录包含规范化 Markdown、内容哈希、元数据、附件哈希，以及本次变更是创建、更新、改名还是删除。已删除来源会保留一个墓碑修订。
+3. **候选**是对知识变更的提议，包含操作类型（`upsert` 或 `withdraw`）、稳定知识项锚点、声明、`appliesTo`、证据、基础来源修订、基础知识项版本、检查结果和隔离原因。只读搜索永远看不到候选。
+4. **已发布知识项**是版本化的事实、关系或手册。每项指向不可变版本并记录 reviewer 决定。撤回会创建新的墓碑版本，清空当前声明和证据，同时保留审计历史。
+5. **审计记录**记录来源写入、审核决定、批准、撤回和相关的安全事件，不保存原始秘密或完整对话内容。
 
-The local data directory contains a `vault/` view of synchronized snapshots and
-a `.callerwiki-state/` directory with immutable records, version history,
-candidate/audit metadata, authentication hashes, sync state, and protected
-attachment blobs. The exact files are private runtime data, not source code.
+本地数据目录包含 `vault/` 同步快照视图，以及保存不可变记录、版本历史、候选/审计元数据、认证哈希、同步状态和受保护附件 blob 的 `.callerwiki-state/` 目录。具体文件属于私有运行期数据，不是源码。
 
-## Evidence and freshness
+## 证据与新鲜度
 
-An evidence reference binds a claim to a source document, revision, starting
-and ending lines, the normalized quoted text, a quote hash, a source content
-hash, and a stable locator. Approval rechecks the evidence against the stored
-snapshot rather than trusting the compiler.
+证据引用把声明绑定到来源文档、修订、起止行、规范化引用文本、引用哈希、来源内容哈希和稳定定位符。批准时会重新对照已保存快照核验证据，而不是信任编译器。
 
-An item is **fresh** when every evidence reference still matches the current
-source snapshot. A changed source makes it stale; a missing source produces a
-missing-source state. Stale items are excluded by default and are returned only
-when a caller explicitly asks for stale content. Changing a source never
-silently rewrites a published item: it requires a new candidate and a new
-review, or an explicit withdrawal.
+当一条知识项的所有证据引用仍与当前来源快照匹配时，该知识项为 **fresh**；来源变化会使其变为 stale，来源缺失会产生 source-missing 状态。默认排除 stale 项；只有调用方显式请求时才会返回。修改来源绝不会静默改写已发布知识项，必须产生新的候选并重新审核，或者显式撤回。
 
-## Scope and applicability
+## 访问范围与适用范围
 
-`access` is a list of team-like scopes. A principal can read a source or item
-only when its scope set intersects the recorded access list. For multi-source
-evidence, access is the strict intersection of all cited sources. `appliesTo`
-is a key/value map such as product and region; filters must match exactly and
-the complete map is returned with results.
+`access` 是团队样式的访问范围列表。只有当主体的范围集合与记录中的访问列表有交集时，主体才能读取对应来源或知识项。多来源证据的访问范围是所有被引来源范围的严格交集。`appliesTo` 是键值映射，例如产品和区域；过滤条件必须精确匹配，结果会返回完整映射。
 
-Permission failures are reported as not found where that avoids revealing
-whether a resource exists. Read checks cover the item, its evidence snapshots,
-and the current source snapshots, so narrowing a source's scope can remove a
-derived item immediately.
+在不泄露资源是否存在更安全的情况下，权限失败会按未找到处理。读取校验覆盖知识项、其证据快照和当前来源快照，因此缩小来源访问范围可以立即移除派生知识项。
 
-## Review and withdrawal
+## 审核与撤回
 
-Compilation and caller proposals only create candidates. A reviewer must
-approve a candidate before it changes published knowledge. Approval rechecks
-source revisions, evidence, item versions, scope, and quarantine state. A
-rejected or stale candidate does not change published items.
+编译和调用方提案只会创建候选。必须由 reviewer 批准候选后，才会改变已发布知识。批准时会重新检查来源修订、证据、知识项版本、访问范围和隔离状态。被拒绝或已过时的候选不会改变已发布知识项。
 
-A withdrawal requires a reason when performed by a human reviewer. A compiler
-or caller may propose a withdrawal, but it cannot publish it. Withdrawn items
-remain retrievable as tombstones by item ID and are omitted from search,
-relationships, and context packs. Historical versions remain available for
-audit and read-only interfaces do not fall back to previously published text.
+人工 reviewer 执行撤回时必须提供原因。编译器或调用方可以提议撤回，但不能直接发布。撤回的知识项仍可按 item ID 以墓碑形式读取，但不会出现在搜索、关系和上下文包中。历史版本仍保留用于审计，只读接口不会回退到此前发布的文本。
 
-## Write path and consistency
+## 写入路径与一致性
 
-When FNS is configured, it is the human-editable authority. Saving, creating,
-renaming, or deleting a source goes through the adapter's conditional write
-path and is followed by a complete consistent snapshot. The local mirror is
-not a second writable source. A partial or failed read must never be treated as
-a deletion.
+配置 FNS 后，它作为人读可编辑的权威来源。保存、创建、改名或删除来源都必须经过适配器的条件写入路径，并随后读取完整一致快照。本地镜像是只读同步目标，不是第二个可写来源。读取不完整或失败绝不能被当作删除。
 
-The file storage adapter is used for synthetic fixtures, offline tests, and
-demo mode. A single instance owns its data directory. File locks and idempotency
-records reduce accidental concurrent writes; this is not a distributed
-consistency guarantee.
+文件存储适配器用于合成 fixture、离线测试和 demo 模式。单个实例拥有其数据目录。文件锁和幂等记录可以减少意外并发写入，但不构成分布式一致性保证。
 
-## Interfaces
+## 接口
 
-The core exposes a CLI, a local demo server, and a read-only stdio MCP server.
-Later optional layers add:
+核心暴露 CLI、本地 demo 服务和只读 stdio MCP 服务。后续可选层增加：
 
-- owner authentication, CSRF/origin/host checks, hashed bearer tokens, and a
-  responsive web interface;
-- an optional FNS adapter for external source authority;
-- a caller-driven HTTP MCP endpoint for scoped source authoring, proposals, and
-  independent review;
-- an optional compiler adapter whose output remains a candidate subject to
-  explicit per-revision egress consent and review.
+- owner 认证、CSRF/Origin/Host 校验、哈希化 bearer token 和响应式 Web 界面；
+- 用于外部来源权威的可选 FNS 适配器；
+- 用于按范围写源、提案和独立审核的调用方 HTTP MCP 端点；
+- 输出仍为候选、需要逐修订出站同意和审核的可选编译器适配器；
+- 默认本地 BM25 与默认关闭出站的可选 dense 向量混合检索，包含加密缓存和明确回退状态。
 
-The default caller workflow needs no server-side model credential. Optional
-integrations must preserve the invariants above; they are not allowed to write
-directly into published knowledge or bypass source and scope checks.
+默认调用方工作流不需要服务器端模型凭据。可选集成必须保持上述不变量，不能直接写入已发布知识或绕过来源与访问范围校验。
 
-## Synthetic content and tests
+## 合成内容与测试
 
-All bundled notes, attachments, principals, and credentials are synthetic.
-Tests run on loopback services. The deterministic mock compiler exists so the
-review, versioning, and scope behavior can be tested without external models or
-accounts. See [the README](../README.md) and [the security policy](../SECURITY.md).
+所有内置笔记、附件、主体和凭据均为合成内容。测试只使用回环服务。确定性 mock 编译器用于在没有外部模型或账户的情况下测试审核、版本和访问范围行为。参见 [README](../README.md) 与[安全策略](../SECURITY.md)。

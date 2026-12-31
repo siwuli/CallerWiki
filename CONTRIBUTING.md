@@ -1,36 +1,21 @@
-# Contributing
+# 参与贡献
 
-Thank you for considering a contribution. This repository is a sanitized
-release candidate; keep changes easy to review and keep the repository safe
-to publish.
+感谢你考虑为项目做出贡献。本仓库是经过清理的发布候选；请保持改动易于审阅，并确保仓库可以安全公开。
 
-## Ground rules
+## 基本规则
 
-- Do not commit credentials, private endpoints, real customer data, local
-  absolute paths, private workflow notes, logs, screenshots, backups, databases,
-  or environment files.
-- Keep fixtures synthetic and label them as such. Never copy a real note,
-  attachment, username, ticket, or account into a fixture.
-- Use the Node.js 24 built-in test runner: `npm test`.
-- Separate security-relevant behavior from prose-only changes and include tests
-  for permission, evidence, revision, and idempotency behavior.
-- Preserve the evidence-bound review model: generated or proposed knowledge is
-  pending until a reviewer approves it, and withdrawals must not be silently
-  undone from history.
+- 不要提交凭据、私有端点、真实客户数据、本机绝对路径、私有工作流笔记、日志、截图、备份、数据库或环境文件。
+- Fixture 必须使用合成内容并明确标注。不要把真实笔记、附件、用户名、工单或账户复制到 fixture。
+- 使用 Node.js 24 内置测试运行器：`npm test`。
+- 将安全相关行为与纯文字改动分开，并为权限、证据、修订和幂等行为补充测试。
+- 保持证据绑定审核模型：生成或提议的知识在 reviewer 批准前保持待审，撤回内容不能从历史版本中静默恢复。
 
-## Optional integrations
+## 可选集成
 
-The optional compiler runtime is not part of this repository's tracked source.
-Do not add its installed dependency tree, package lockfile, SDK binaries, or
-container image unless the maintainer has completed a licensing and
-redistribution review. Keep it user-supplied and keep tests opt-in.
+可选编译器运行时不包含在本仓库跟踪的源码中。除非维护者已完成许可证与再分发审查，否则不要加入其已安装依赖树、package lockfile、SDK 二进制或容器镜像。保持由用户自行提供，并保持测试为显式选择启用。
 
-## Pull requests and history
+## 拉取请求与历史
 
-The public history is a fresh reconstruction of development milestones, not a
-copy of a private repository. Use clear, generic commit messages, avoid private
-names or internal delivery language, and do not rewrite published history.
+公开历史是按开发里程碑重新构建的干净历史，不是私有仓库的副本。使用清晰、通用的提交消息，避免私有名称或内部交付术语，不要重写已发布历史。
 
-By contributing, you confirm that you have the right to submit the material
-under the project's chosen license and that it contains no confidential or
-third-party material without compatible terms.
+提交贡献即表示你确认有权按项目所选许可证提交相关材料，且其中不包含保密内容或没有兼容许可证条款的第三方材料。

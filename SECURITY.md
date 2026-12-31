@@ -1,45 +1,26 @@
-# Security Policy
+# 安全策略
 
-## Reporting
+## 报告问题
 
-Do not open a public issue for a vulnerability that could expose credentials,
-private data, or unauthorized write access. Once the final hosting location is
-chosen, use its private vulnerability-reporting channel and provide a minimal
-reproduction with synthetic data only.
+对于可能暴露凭据、私有数据或导致未授权写入的漏洞，不要创建公开 issue。确定最终托管位置后，使用其私有漏洞报告渠道，并仅提供基于合成数据的最小复现。
 
-Never include real tokens, passwords, cookies, private keys, personal data,
-or production endpoints in a report, log excerpt, or screenshot. Replace them
-with clearly marked synthetic values.
+不要在报告、日志摘录或截图中包含真实 token、密码、Cookie、私钥、个人数据或生产端点。请用明确标注的合成值替换。
 
-## Scope and security model
+## 范围与安全模型
 
-CallerWiki is a self-hosted tool. It does not provide a hosted account, a
-default password, a default owner, or public registration. Production mode is
-expected to fail closed when the initial owner or required FNS configuration is
-missing or invalid.
+CallerWiki 是自托管工具，不提供托管账户、默认密码、默认 owner 或公开注册。生产模式在缺少初始 owner 或所需 FNS 配置时应失败关闭。
 
-Important boundaries:
+重要边界：
 
-- Human sessions use host/origin allowlists, CSRF protection for state-changing
-  requests, and owner-only account management.
-- API and MCP tokens are bearer secrets; only a hash is stored, and revocation
-  applies to the next request. Use distinct, minimal tokens for read, author,
-  proposal, and review capabilities.
-- MCP authoring must go through the configured FNS authority or a future
-  explicitly reviewed authority. Caller text is untrusted input.
-- Evidence, source revision, content hash, scope, item version, and idempotency
-  checks are security controls, not optional validation.
-- The optional compiler receives only explicitly approved source revisions.
-  Its output is a candidate, never directly published knowledge.
-- Demo mode, sample principals, and synthetic credentials are for local
-  evaluation only. They are not authentication.
+- 人类会话使用 Host/Origin allowlist、对状态变更请求的 CSRF 防护以及仅 owner 可执行的账户管理。
+- API 与 MCP token 是 bearer secret；服务端只保存哈希，撤销在下一个请求生效。请为读取、作者、提案和审核能力分别使用独立的最小权限 token。
+- MCP 作者操作必须经过已配置的 FNS 权威来源，或未来经过明确审核的权威来源。调用方文本是不可信输入。
+- 证据、来源修订、内容哈希、访问范围、知识项版本和幂等校验属于安全控制，不是可选验证。
+- 可选编译器只接收明确批准的来源修订。其输出只是候选，绝不会直接成为已发布知识。
+- Demo 模式、示例主体与合成凭据仅用于本地评估，不构成认证。
 
-Before exposing an instance beyond a trusted host, terminate TLS with a reviewed
-reverse proxy, set explicit host and origin allowlists, protect secret files,
-and verify backup and restore procedures.
+在可信主机之外暴露实例前，应使用经过审核的反向代理终止 TLS，设置显式 Host 与 Origin allowlist，保护 secret 文件，并验证备份与恢复流程。
 
-## Supported versions and disclosure
+## 支持版本与披露
 
-The maintainer will define supported release lines and a disclosure timeline
-when the first public release is cut. This candidate does not claim a security
-review, legal clearance, or production readiness.
+首次公开发布时将确定支持版本线和漏洞披露时间表。本次发布候选不代表已经完成安全审查、法律审查或具备生产就绪性。

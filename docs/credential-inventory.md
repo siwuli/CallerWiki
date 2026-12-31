@@ -1,26 +1,18 @@
-# Secret-Free Credential Inventory
+# 无秘密凭据清单
 
-An operator may need a machine-readable list of hosts and the secret
-references they require. The credential inventory records **locations and
-names only**: it never stores passwords, tokens, private keys, bearer headers,
-or the contents of a password-manager entry.
+运维人员可能需要一份机器可读的主机及其所需 secret 引用列表。凭据清单只记录**位置和名称**：绝不保存密码、token、私钥、Bearer 请求头或密码管理器条目的内容。
 
-This is an offline schema validator. It does not read SSH configuration, open a
-network connection, resolve a secret, or perform deployment.
+这是一个离线 schema 校验器。它不读取 SSH 配置、不打开网络连接、不解析 secret，也不执行部署。
 
-## Files
+## 文件
 
-- `deploy/credential-inventory.example.json` is a synthetic template with
-  placeholder aliases and references.
-- `src/credential-inventory.ts` validates the strict schema.
-- `scripts/check-credential-inventory.ts` is the offline CLI.
+- `deploy/credential-inventory.example.json`：包含占位 alias 与引用的合成模板。
+- `src/credential-inventory.ts`：校验严格 schema。
+- `scripts/check-credential-inventory.ts`：离线 CLI。
 
-Keep a real inventory outside the repository, for example at
-`~/.config/callerwiki/credential-inventory.private.json` with mode 0600 or in a
-team secret manager. The ignore rules exclude
-`deploy/credential-inventory.private.json` and `*.private.json`.
+真实清单应保存在仓库之外，例如权限为 0600 的 `~/.config/callerwiki/credential-inventory.private.json`，或团队的 secret manager。忽略规则会排除 `deploy/credential-inventory.private.json` 和 `*.private.json`。
 
-## Shape
+## 结构
 
 ```json
 {
@@ -48,45 +40,33 @@ team secret manager. The ignore rules exclude
 }
 ```
 
-- `id` is a short lowercase slug.
-- `role` is one of `callerwiki-runtime`, `fns-authority`, `callerwiki-and-fns`,
-  or `operator-workstation`.
-- `sshAlias` is a bare alias supplied by your SSH configuration or automation
-  tool. It is not a `user@host` destination, URL, port, private key path, or
-  shell command.
-- `sshAliasSource` is currently `operator-ssh-config`, making clear that the
-  alias came from an operator-controlled alias list.
-- `workspacePathEnv` stores the **name** of an environment variable holding a
-  deployment directory, not the directory path itself.
-- `secretRefs` maps reference names to `{ "kind", "ref" }`. The only supported
-  kinds are:
+- `id` 是短小写 slug。
+- `role` 只能是 `callerwiki-runtime`、`fns-authority`、`callerwiki-and-fns` 或 `operator-workstation`。
+- `sshAlias` 是由你的 SSH 配置或自动化工具提供的裸 alias。它不是 `user@host` 目标、URL、端口、私钥路径或 shell 命令。
+- `sshAliasSource` 当前只能为 `operator-ssh-config`，表明 alias 来自运维人员控制的 alias 列表。
+- `workspacePathEnv` 保存的是包含部署目录的环境变量**名称**，不是目录路径本身。
+- `secretRefs` 把引用名称映射到 `{ "kind", "ref" }`。支持的 kind 只有：
 
-| Kind | Reference shape | Example reference |
+| Kind | 引用形式 | 示例引用 |
 |---|---|---|
-| `docker-secret-file` | A restricted relative path below `secrets/` | `secrets/fns_token` |
-| `client-env` | An uppercase environment-variable name | `CALLERWIKI_READ_TOKEN` |
-| `password-manager-ref` | `provider:path`, with no URL form or traversal | `vault:callerwiki/fns-token` |
-| `systemd-credential` | A systemd credential name | `callerwiki-fns-token` |
+| `docker-secret-file` | `secrets/` 下受限制的相对路径 | `secrets/fns_token` |
+| `client-env` | 大写环境变量名 | `CALLERWIKI_READ_TOKEN` |
+| `password-manager-ref` | `provider:path`，不得是 URL 形式或路径穿越 | `vault:callerwiki/fns-token` |
+| `systemd-credential` | systemd credential 名称 | `callerwiki-fns-token` |
 | `client-config-ref` | `mcp-client/<safe-name>` | `mcp-client/callerwiki-read` |
 
-References cannot contain whitespace, newlines, `Bearer`, `..`, absolute paths,
-or `REPLACE_` placeholders. Validation errors name the field or structure and
-do not echo the submitted value.
+引用不能包含空白、换行、`Bearer`、`..`、绝对路径或 `REPLACE_` 占位符。校验错误只指出字段或结构，不回显提交值。
 
-## Usage
+## 用法
 
-1. Confirm the target alias with your own SSH configuration or automation tool.
-   Put the current alias list in a temporary environment variable; do not put
-   passwords or key material there:
+1. 使用自己的 SSH 配置或自动化工具确认目标 alias。把当前 alias 列表放入临时环境变量，不要放入密码或密钥材料：
 
    ```sh
    export CALLERWIKI_KNOWN_SSH_ALIASES="<current-alias-one>,<current-alias-two>"
    ```
 
-2. Copy the template to a private file outside the repository and replace the
-   placeholder alias and references. Keep only references, never values.
-3. Validate the structure. Passing the alias list also verifies that each
-   alias is still current:
+2. 将模板复制到仓库外的私有文件，并替换占位 alias 和引用。只保留引用，绝不保留值。
+3. 校验结构。提供 alias 列表还会验证每个 alias 是否仍然有效：
 
    ```sh
    node scripts/check-credential-inventory.ts \
@@ -94,22 +74,12 @@ do not echo the submitted value.
      --known-ssh-aliases "$CALLERWIKI_KNOWN_SSH_ALIASES"
    ```
 
-   Omit `--known-ssh-aliases` for shape validation only. The command reports
-   validity, schema version, host IDs/roles, reference counts, and whether the
-   alias list was checked. It does not print aliases, references, values, or
-   host connections.
+   如果只校验结构，可省略 `--known-ssh-aliases`。命令只报告有效性、schema 版本、主机 ID/角色、引用计数和是否校验了 alias 列表，不打印 alias、引用、值或主机连接。
 
-4. Resolve values only at runtime from the trusted provider: a secret file for
-   `docker-secret-file`, the client environment for `client-env`, a supported
-   password manager for `password-manager-ref`, systemd credentials for
-   `systemd-credential`, or the referenced client configuration mechanism for
-   `client-config-ref`. Never copy a resolved value back into the inventory.
+4. 仅在运行时通过可信 provider 解析值：`docker-secret-file` 使用 secret 文件，`client-env` 使用客户端环境，`password-manager-ref` 使用支持的密码管理器，`systemd-credential` 使用 systemd credential，`client-config-ref` 使用对应的客户端配置机制。绝不要把解析后的值写回清单。
 
-## Explicit non-goals
+## 明确非目标
 
-- No SSH connection, reachability check, configuration read, or private-key
-  access.
-- No acceptance of inline credentials, unknown fields, raw destinations,
-  absolute secret-file paths, cookies, or URLs carrying user information.
-- No automatic deployment, secret distribution, or approval. Use the inventory
-  only as an operator-facing reference map.
+- 不连接 SSH、不检查可达性、不读取配置、不访问私钥。
+- 不接受内联凭据、未知字段、原始目标、绝对 secret 文件路径、Cookie 或携带用户信息的 URL。
+- 不自动部署、分发 secret 或批准变更。清单只作为面向运维人员的引用映射。

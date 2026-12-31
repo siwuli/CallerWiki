@@ -1,70 +1,39 @@
-# Third-Party Notices
+# 第三方声明
 
-This file describes upstream integrations and redistribution considerations for
-CallerWiki. It is not legal advice, and it does not claim that every
-third-party redistribution term has been cleared. The MIT license applies to
-original CallerWiki source; review upstream terms before distributing optional
-third-party runtimes, binaries, or container images.
+本文件说明 CallerWiki 的上游集成与再分发注意事项。它不是法律意见，也不代表已确认所有第三方再分发条款都已清理。MIT 许可证适用于 CallerWiki 原创源码；分发可选第三方运行时、二进制或容器镜像前，请审查上游条款。
 
-## Summary
+## 概要
 
-No third-party source tree, dependency directory, package archive, SDK binary,
-proprietary runtime, container image, font, logo, screenshot, or real dataset is
-vendored in this repository. The application's core tests use only Node.js
-built-in modules and loopback fixtures. Node.js itself is a prerequisite and is
-not distributed by this project.
+本仓库不内嵌任何第三方源码树、依赖目录、软件包归档、SDK 二进制、专有运行时、容器镜像、字体、徽标、截图或真实数据集。应用核心测试只使用 Node.js 内置模块和回环 fixture。Node.js 本身是运行前提，不随项目分发。
 
-The project's own source, tests, documentation, CSS, JavaScript, and synthetic
-fixtures are licensed under MIT. See [LICENSE](LICENSE).
+项目自有源码、测试、文档、CSS、JavaScript 和合成 fixture 均按 MIT 许可证提供。参见 [LICENSE](LICENSE)。
 
-## Optional FNS integration
+## 可选 FNS 集成
 
-- Upstream project: `haierkeys/fast-note-sync-service`
-- Relevant upstream tag: `3.7.2`
-- Upstream license: Apache License 2.0 (verified in the upstream repository's
-  `LICENSE` at tag `3.7.2`)
-- Upstream links:
+- 上游项目：`haierkeys/fast-note-sync-service`
+- 相关上游标签：`3.7.2`
+- 上游许可证：Apache License 2.0（已在上游仓库 `3.7.2` 标签的 `LICENSE` 中核对）
+- 上游链接：
   - https://github.com/haierkeys/fast-note-sync-service/tree/3.7.2
   - https://github.com/haierkeys/fast-note-sync-service/blob/3.7.2/LICENSE
 
-The optional adapter, Compose examples, and configuration renderer refer to
-the upstream service by name but do not copy its source, configuration, image,
-or database. The Compose files pull an upstream image tag by reference; a
-distributor of a container image or bundle involving that service must
-independently verify the image's provenance, digest, notices, and Apache-2.0
-obligations. FNS is not required for the default caller-only workflow.
+可选适配器、Compose 示例和配置渲染器仅按名称引用上游服务，不复制其源码、配置、镜像或数据库。Compose 文件通过引用拉取上游镜像标签；涉及该服务的容器镜像或包的分发方必须独立核对镜像来源、digest、声明和 Apache-2.0 义务。默认 caller-only 工作流不需要 FNS。
 
-## Optional compiler integration
+## 可选编译器集成
 
-- Upstream package: `llm-wiki-compiler`
-- Relevant version: `1.8.0`
-- Upstream project: https://github.com/atomicstrata/llm-wiki-compiler
-- Package metadata license: MIT (as recorded by the public npm registry and
-  the package's own `LICENSE` text at version `1.8.0`)
+- 上游包：`llm-wiki-compiler`
+- 相关版本：`1.8.0`
+- 上游项目：https://github.com/atomicstrata/llm-wiki-compiler
+- 软件包元数据许可证：MIT（按公开 npm registry 和 `1.8.0` 版本包内 `LICENSE` 记录）
 
-The repository contains only original adapter code and documentation. It does
-not include the upstream compiler, its dependency tree, a package manifest,
-a lockfile, an installed `node_modules` directory, any SDK, or a compiler
-container image. A user may choose to install the upstream CLI separately.
+本仓库只包含原创适配器代码和文档，不包含上游编译器、其依赖树、package manifest、lockfile、已安装的 `node_modules` 目录、任何 SDK 或编译器容器镜像。用户可以自行决定单独安装上游 CLI。
 
-The upstream package's transitive dependency graph includes components whose
-public metadata uses non-SPDX, proprietary, or separately negotiated terms.
-Those terms have not been reviewed or cleared for redistribution by this
-project. Maintainers must complete that review before bundling, redistributing,
-or advertising a compiler runtime or image. The repository's compiler tests
-skip when a compatible external CLI is absent.
+上游包的传递依赖图中包含公开元数据使用非 SPDX、专有或另行协商条款的组件。本项目尚未审查或清理这些条款的再分发权限。维护者在打包、再分发或对外提供编译器运行时或镜像之前，必须完成该审查。缺少兼容外部 CLI 时，仓库中的编译器测试会跳过。
 
-## Synthetic fixtures
+## 合成 Fixture
 
-Everything under `fixtures/demo-vault/` and the synthetic identities used by the
-tests are authored for this project. They are fiction: names, organizations,
-amounts, versions, addresses, tickets, and credentials are intentionally
-unusable examples. They contain no real user, customer, employee, or account
-data. They are offered under the project's MIT license.
+`fixtures/demo-vault/` 下的全部内容以及测试使用的合成身份均为本项目编写。它们都是虚构内容：名称、组织、金额、版本、地址、工单和凭据都是刻意不可用的示例，不包含真实用户、客户、员工或账户数据，并按项目 MIT 许可证提供。
 
-## Authored assets
+## 编写的资产
 
-Unless a file carries its own notice, the JavaScript, CSS, SVG illustration,
-Markdown, and CSV fixtures in this repository were authored for the project
-and are covered by the MIT license above. Third-party assets, if added in the
-future, must retain their applicable notices.
+除非文件自带单独声明，本仓库中的 JavaScript、CSS、SVG 插图、Markdown 和 CSV fixture 均为项目编写，适用上述 MIT 许可证。未来若加入第三方资产，必须保留其适用声明。

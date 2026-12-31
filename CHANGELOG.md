@@ -1,17 +1,19 @@
-# Changelog
+# 变更记录
 
-This history records one coherent development milestone per commit. Dates and author metadata use a generic public identity.
+本记录按每个可独立审阅的开发里程碑整理。日期和作者元数据使用通用公开身份。
 
-1. Initial knowledge core: immutable source snapshots, deterministic mock compiler, evidence-bound approval, versioned items, withdrawal tombstones, scope filtering, read-only stdio MCP, a synthetic demo vault, and core tests.
-2. Added owner authentication, hashed bearer tokens, the responsive web UI, and optional FNS 3.7.2 sync with conditional source writes.
-3. Fixed FNS pagination handling for empty pages and strengthened double-read consistency checks.
-4. Added the optional, review-gated compiler adapter with explicit per-revision egress consent and unsafe-candidate quarantine; the upstream runtime remains externally supplied.
-5. Added caller-model Streamable HTTP MCP for authoring, proposals, and independent review, plus client setup documentation.
-6. Hardened the caller-only container image and separated it from optional integrations, with stronger Compose secret and allowlist defaults.
-7. Added liveness and readiness endpoints and clearer caller-model status.
-8. Added offline backup, verification, and restore commands.
-9. Added the optional hardened FNS Compose overlay and upstream-config renderer.
-10. Added the secret-free credential inventory schema and offline validator.
-11. Added deployment, caller MCP, and credential inventory guides.
-12. Clarified FNS bootstrap access and backup directory ownership.
-13. Added the reproducible verification guide and explicit limitations.
+1. 初始知识核心：不可变来源快照、确定性 mock 编译器、证据绑定审批、版本化知识项、撤回墓碑、访问范围过滤、只读 stdio MCP、合成演示数据仓和核心测试。
+2. 增加 owner 认证、哈希化 bearer token、响应式 Web 界面，以及带条件写源的可选 FNS 3.7.2 同步。
+3. 修复 FNS 空页分页处理，并加强双读一致性校验。
+4. 增加可选的审核门禁编译器适配器，包括逐修订显式出站同意和不安全候选隔离；上游运行时仍需部署方单独提供。
+5. 增加用于作者、提案与独立审核的调用方模型 Streamable HTTP MCP，以及客户端配置文档。
+6. 加固 caller-only 容器镜像并与可选集成分离，同时强化 Compose secret 与 allowlist 默认值。
+7. 增加存活与就绪端点，并更清晰地呈现调用方模型工作流状态。
+8. 增加离线备份、验证与恢复命令。
+9. 增加可选的加固 FNS Compose overlay 与上游配置渲染器。
+10. 增加无秘密凭据清单 schema 与离线校验器。
+11. 增加部署、调用方 MCP 和凭据清单指南。
+12. 澄清 FNS 引导访问与备份目录所有权。
+13. 增加可复现验证指南与明确的限制说明。
+14. 精简界面文案并直接呈现文档与 AI 知识导航，修复对话框关闭竞态，增加文案静态检查与仅使用回环合成环境的无头 QA 脚本。
+15. 增加真实 BM25 词法检索、默认关闭的可选 OpenAI 兼容向量检索、加密向量缓存、RRF 融合、HTTP/MCP/CLI 状态与明确回退，以及混合检索测试、示例和部署指南。

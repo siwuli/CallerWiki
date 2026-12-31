@@ -1,70 +1,52 @@
-# Self-Hosted Deployment Runbook
+# 自托管部署手册
 
-This runbook describes a single-host, caller-model deployment on Linux with
-Docker Engine and Compose v2. The default stack does not include a server-side
-model or API key: connected MCP clients use their own models. FNS 3.7.2 is an
-optional authoritative source in the same private stack.
+本手册描述在 Linux 上使用 Docker Engine 和 Compose v2 部署单主机、调用方模型架构的方式。默认栈不包含服务器端模型或 API key：连接的 MCP 客户端使用自己的模型。FNS 3.7.2 是同一私有栈中的可选权威来源。
 
-The templates and tests in this candidate are a reviewed starting point, not a
-claim that a real deployment has been executed. Validate the image,
-proxy, FNS version, credentials, and backup process in a controlled environment
-before using anything important.
+本次候选发布中的模板和测试是经过审核的起点，不代表已经执行过真实部署。在用于重要环境之前，请在受控环境中验证镜像、代理、FNS 版本、凭据和备份流程。
 
-## Topology and security defaults
+## 拓扑与安全默认值
 
-| Component | Default | Boundary |
+| 组件 | 默认状态 | 边界 |
 |---|---|---|
-| `callerwiki` | `compose.yaml` | Caller-only image; no third-party runtime dependencies and no compiler runtime; UID/GID 10001; read-only root filesystem |
-| `fns` | optional `compose.fns.yaml` | Fixed upstream 3.7.2 image; separate vault/auth; UID/GID 10001; read-only root; internal network; no default account, password, vault, or token |
-| Optional compiler | external only | A user-supplied runtime mounted read-only into the service; never installed by the image; requires explicit egress consent |
+| `callerwiki` | `compose.yaml` | caller-only 镜像；无第三方运行时依赖，无编译器运行时；UID/GID 10001；只读根文件系统 |
+| `fns` | 可选 `compose.fns.yaml` | 固定上游 3.7.2 镜像；独立 vault/auth；UID/GID 10001；只读根；内部网络；无默认账户、密码、vault 或 token |
+| 可选编译器 | 仅外部提供 | 用户提供的运行时以只读方式挂载进服务；镜像绝不安装；要求显式出站同意 |
+| 可选混合检索 | 可选 `compose.embeddings.yaml` | 默认不启用；需要部署方自行选择的 OpenAI 兼容端点和仅属主可访问的嵌入密钥；出站、已发布知识与查询许可默认全部为 0 |
 
-- CallerWiki publishes `127.0.0.1:8787`. FNS publishes `127.0.0.1:19000`.
-  Do not use `0.0.0.0`, `::`, wildcard DNS, or host networking for either.
-- Remote access requires a reviewed private TLS reverse proxy or private VPN.
-  Set explicit `CALLERWIKI_ALLOWED_HOSTS` and
-  `CALLERWIKI_ALLOWED_ORIGINS` values. Set `CALLERWIKI_SECURE_COOKIES=1` only
-  after a trusted TLS terminator has been checked.
-- Secrets come from owner-only files and the client's own environment or
-  secret manager. Compose uses long-form secret entries with UID/GID 10001 and
-  container mode 0400. Host files should be regular files, mode 0600, owned by
-  UID 10001, and must never be committed.
-- FNS is the only human-editable source authority. The CallerWiki `/data`
-  volume is a recoverable mirror plus candidates, review state, authentication
-  hashes, and attachment blobs. It is not an FNS backup.
-- The optional compiler CLI is not distributed. Its upstream and transitive
-  licensing must be reviewed before an operator supplies it. See
-  [the compiler guide](compiler-operations.md).
+- CallerWiki 发布 `127.0.0.1:8787`，FNS 发布 `127.0.0.1:19000`。两者都不得使用 `0.0.0.0`、`::`、通配 DNS 或 host networking。
+- 远程访问需要经过审核的私有 TLS 反向代理或私有 VPN。设置显式 `CALLERWIKI_ALLOWED_HOSTS` 与 `CALLERWIKI_ALLOWED_ORIGINS`。只有验证可信 TLS 终止层后才设置 `CALLERWIKI_SECURE_COOKIES=1`。
+- Secret 来自仅属主可访问的文件以及客户端自身环境或 secret manager。Compose 使用长格式 secret 条目，UID/GID 为 10001，容器权限为 0400。宿主机文件应为普通文件、权限 0600、属主 UID 10001，绝不能提交。
+- FNS 是唯一人读可编辑的权威来源。CallerWiki 的 `/data` 卷是可恢复镜像，另含候选、审核状态、认证哈希和附件 blob，不是 FNS 备份。
+- 可选编译器 CLI 不随仓库分发。运维人员提供前必须审查其上游及传递依赖许可证。参见[编译器指南](compiler-operations.md)。
+- 可选混合检索 overlay 使用独立 secret 与独立许可开关，不改变默认端口或网络。配置、CLI、缓存与回滚见[混合检索指南](hybrid-retrieval.md)。
 
-## Prerequisites
+## 前提条件
 
-- Linux Docker Engine and Compose v2 on the deployment host.
-- Node.js 24 or newer on the administration host for rendering configuration.
-- The upstream FNS 3.7.2 `config/config.yaml` obtained separately under its
-  Apache-2.0 terms, stored outside Git.
-- A private TLS reverse proxy/VPN plan, restricted secret storage, and a backup
-  destination separate from the runtime volume.
-- No real data in the first test vault. Begin with synthetic notes only.
+- 部署主机上有 Linux Docker Engine 与 Compose v2。
+- 管理主机上有 Node.js 24 或更高版本，用于渲染配置。
+- 按 Apache-2.0 条款单独获取并保存在 Git 之外的 upstream FNS 3.7.2 `config/config.yaml`。
+- 私有 TLS 反向代理/VPN 方案、受限 secret 存储，以及与运行时卷分离的备份目标。
+- 首个测试 vault 不含真实数据。请从合成笔记开始。
 
-## Prepare the stack
+## 准备栈
 
-From `deploy/`:
+在 `deploy/` 下执行：
 
 ```sh
 export COMPOSE_FILES="-f compose.yaml -f compose.fns.yaml"
 cp .env.example .env
 ```
 
-Edit `.env` (never commit it):
+编辑 `.env`（绝不要提交）：
 
-- `CALLERWIKI_FNS_URL=http://fns:9000` for the in-network FNS service;
-- `CALLERWIKI_FNS_VAULT=<the single production vault you create in FNS>`;
-- `CALLERWIKI_ALLOWED_HOSTS=127.0.0.1:8787,localhost:8787,<private-wiki-host>`;
-- `CALLERWIKI_ALLOWED_ORIGINS=http://127.0.0.1:8787,http://localhost:8787,https://<private-wiki-host>`;
-- `CALLERWIKI_SECURE_COOKIES=1` only behind verified TLS;
-- FNS bind paths and, if changed, `FNS_PUBLISHED_PORT` stay explicit.
+- 网络内 FNS 服务使用 `CALLERWIKI_FNS_URL=http://fns:9000`；
+- `CALLERWIKI_FNS_VAULT=<你在 FNS 中创建的唯一生产 vault>`；
+- `CALLERWIKI_ALLOWED_HOSTS=127.0.0.1:8787,localhost:8787,<private-wiki-host>`；
+- `CALLERWIKI_ALLOWED_ORIGINS=http://127.0.0.1:8787,http://localhost:8787,https://<private-wiki-host>`；
+- 只有在经过验证的 TLS 后才设置 `CALLERWIKI_SECURE_COOKIES=1`；
+- FNS bind 路径以及如有调整的 `FNS_PUBLISHED_PORT` 必须保持显式。
 
-Do not put a token or password in `.env`. Create the protected directories and
-only the secret file you can populate from a trusted secret store:
+不要把 token 或密码写入 `.env`。创建受保护目录以及可以通过可信 secret 存储填充的 secret 文件：
 
 ```sh
 umask 077
@@ -73,15 +55,11 @@ install -m 0600 -o 10001 -g 10001 /dev/null secrets/bootstrap_password
 install -m 0600 -o 10001 -g 10001 /dev/null secrets/fns_token
 ```
 
-Generate the owner bootstrap password with a trusted tool and write it directly
-to the owner-only file; do not echo it into shell history, logs, or chat. The
-FNS service token will be added after the one-time FNS bootstrap below.
+使用可信工具生成 owner 引导密码并直接写入仅属主可访问的文件；不要回显到 shell 历史、日志或聊天中。FNS service token 将在下文的一次性 FNS 引导后添加。
 
-## One-time FNS bootstrap
+## 一次性引导 FNS
 
-1. Render a local FNS config with fresh signing keys and registration enabled
-   for the first bootstrap. The output is ignored by Git and may contain
-   signing keys, so keep it owner-only:
+1. 渲染本地 FNS 配置，首次引导时启用注册并使用新生成的签名密钥。输出被 Git 忽略且可能包含签名密钥，因此保持仅属主可访问：
 
    ```sh
    node ../integration/fns/render-config.mjs \
@@ -90,10 +68,9 @@ FNS service token will be added after the one-time FNS bootstrap below.
      --registration enabled
    ```
 
-   The renderer refuses missing expected fields and reuses existing generated
-   signing keys on later runs. It never prints keys.
+   渲染器拒绝缺失的预期字段，并在后续运行中复用已有生成签名密钥。它绝不打印密钥。
 
-2. Start only FNS from loopback and check health:
+2. 只启动 FNS 并检查回环健康状态：
 
    ```sh
    docker compose $COMPOSE_FILES up -d --no-deps fns
@@ -101,22 +78,11 @@ FNS service token will be added after the one-time FNS bootstrap below.
    curl -fsS http://127.0.0.1:19000/api/health
    ```
 
-3. Use the FNS 3.7.2 official management entry/API through a loopback or private
-   administrative path to create an isolated automation account, one production
-   vault, and a manual **service token** (`issueType=2`). Do not use a login
-   token. Grant only the target vault, REST client access, and the minimal
-   permissions described in [the FNS guide](fns-operations.md): normally
-   `note_r,file_r`, adding `note_w` only if CallerWiki will edit sources. Do
-   not grant administrative, other-vault, or attachment-write permission.
-   Store the token only in the protected `secrets/fns_token` file.
+3. 通过回环或私有管理路径使用 FNS 3.7.2 官方管理入口/API，创建隔离的自动化账户、一个生产 vault 和手动 **service token**（`issueType=2`）。不要使用登录 token。只授予目标 vault、REST client 访问以及 [FNS 指南](fns-operations.md) 所述最小权限：通常为 `note_r,file_r`，只有 CallerWiki 将编辑来源时才增加 `note_w`。不要授予管理、其他 vault 或附件写入权限。将 token 只保存在受保护的 `secrets/fns_token` 文件中。
 
-   The renderer disables the FNS web UI and share ports by default. If the
-   selected FNS version's management interface requires an extra port, expose
-   it temporarily to loopback or a private proxy, complete the bootstrap, then
-   close it and recreate FNS. Never publish the management interface publicly.
+   渲染器默认关闭 FNS Web UI 与分享端口。如果所选 FNS 版本的管理界面需要额外端口，请仅临时发布到回环或私有代理，完成引导后关闭端口并重建 FNS。绝不要公开管理界面。
 
-4. Disable registration while keeping the same signing keys, recreate FNS, and
-   confirm health again:
+4. 在保持同一签名密钥的情况下关闭注册，重建 FNS，并再次确认健康状态：
 
    ```sh
    node ../integration/fns/render-config.mjs \
@@ -128,14 +94,11 @@ FNS service token will be added after the one-time FNS bootstrap below.
    curl -fsS http://127.0.0.1:19000/api/health
    ```
 
-The `deploy/fns/config`, `deploy/fns/storage`, and `deploy/fns/backup`
-directories are ignored by Git.
+`deploy/fns/config`、`deploy/fns/storage` 和 `deploy/fns/backup` 目录被 Git 忽略。
 
-## Initialize and start CallerWiki
+## 初始化并启动 CallerWiki
 
-Run the one-time owner bootstrap. The image entry point is `serve`, so this
-command explicitly overrides it with `node`. The password comes from the
-mounted owner-only file and is never printed:
+执行一次性 owner 引导。镜像入口为 `serve`，因此该命令使用 `node` 显式覆盖入口。密码来自挂载的仅属主可访问文件，绝不打印：
 
 ```sh
 docker compose $COMPOSE_FILES run --rm --no-deps --entrypoint node callerwiki \
@@ -143,11 +106,9 @@ docker compose $COMPOSE_FILES run --rm --no-deps --entrypoint node callerwiki \
   --name "Wiki owner" --scopes team:alpha,team:beta,team:gamma
 ```
 
-Replace the sample `team:*` scopes with your own. The command refuses a second
-owner creation.
+把示例 `team:*` 范围替换为你自己的范围。命令拒绝第二次创建 owner。
 
-Start the stack. Run one synchronization if the first readiness check has no
-successful sync state yet; then check liveness and readiness:
+启动栈。如果首次就绪检查尚无成功同步状态，先运行一次同步，再检查存活与就绪：
 
 ```sh
 docker compose $COMPOSE_FILES up -d --build
@@ -157,16 +118,11 @@ curl -fsS http://127.0.0.1:8787/api/health/live
 curl -fsS http://127.0.0.1:8787/api/health/ready
 ```
 
-`/api/health/live` only reports that the process is alive and does not depend
-on FNS. `/api/health/ready` checks local owner state and the latest FNS sync
-state without contacting FNS on every probe. Do not use `x-demo-principal` or
-`--mode demo` in production.
+`/api/health/live` 只报告进程存活，不依赖 FNS。`/api/health/ready` 检查本地 owner 状态与最近 FNS 同步状态，不会在每次探测时连接 FNS。生产环境不要使用 `x-demo-principal` 或 `--mode demo`。
 
-## Issue minimal tokens
+## 签发最小 token
 
-Prefer the owner's Accounts and Tokens page. If the server is private and you
-need a one-time CLI issuance, the output includes a raw token exactly once;
-move it directly into the client's secret store:
+优先使用 owner 的 Accounts and Tokens 页面。如果服务器为私有环境且需要一次性 CLI 签发，输出会且只会显示一次原始 token；请直接移入客户端 secret 存储：
 
 ```sh
 docker compose $COMPOSE_FILES run --rm --no-deps --entrypoint node \
@@ -175,71 +131,38 @@ docker compose $COMPOSE_FILES run --rm --no-deps --entrypoint node \
   --capabilities knowledge:read --scopes team:alpha
 ```
 
-Issue separate tokens for authoring (`sources:read,sources:write`), proposals
-(`proposals:write`), and independent review (`proposals:review`). The default
-is read-only. Never combine all capabilities in a general-purpose token.
-Revocation takes effect on the next request. Client setup is in
-[the caller MCP guide](caller-mcp.md).
+为作者写入（`sources:read,sources:write`）、提案（`proposals:write`）和独立审核（`proposals:review`）分别签发 token。默认是只读。不要把全部能力合并进通用 token。撤销在下一个请求生效。客户端配置见[调用方 MCP 指南](caller-mcp.md)。
 
-## Private access
+## 私有访问
 
-- CallerWiki: terminate TLS for `https://<private-wiki-host>` at a reviewed
-  reverse proxy and forward to `127.0.0.1:8787`. Preserve the external Host and
-  include that exact host/origin in the allowlists.
-- FNS/native clients: terminate TLS for a separate private host and forward to
-  `127.0.0.1:19000`, or use a private VPN. Native FNS clients use their own FNS
-  account, not the CallerWiki owner or MCP token.
-- Do not expose ports 8787 or 19000 directly to the public Internet. Reverse
-  proxy files, DNS, firewall rules, and certificates are deployment-specific
-  and are not included in this repository.
-- For public HTTPS exposure, follow
-  [the public HTTPS hardening guide](public-https-hardening.md) and use
-  `deploy/compose.public-edge.yaml` with the Caddy/FRP/CrowdSec examples in
-  `deploy/public-edge/`. Set the canonical HTTPS origin, trusted-proxy CIDR,
-  secure cookies, and explicit Host/Origin allowlists, then run
-  `npm run public-edge:check`. FNS registration and management stay private;
-  the public FNS host exposes only the exact reviewed protocol allowlist. These
-  templates are statically checked here, not run in Docker or accepted for a
-  real public deployment.
+- CallerWiki：在已审核的反向代理上为 `https://<private-wiki-host>` 终止 TLS，并转发到 `127.0.0.1:8787`。保留外部 Host，并把该精确 host/origin 加入 allowlist。
+- FNS/原生客户端：为单独的私有主机终止 TLS 并转发到 `127.0.0.1:19000`，或使用私有 VPN。原生 FNS 客户端使用自己的 FNS 账户，不使用 CallerWiki owner 或 MCP token。
+- 不要把 8787 或 19000 端口直接暴露到公网 Internet。反向代理文件、DNS、防火墙规则和证书因部署而异，不包含在本仓库中。
+- 如需公网 HTTPS 暴露，请遵循[公网 HTTPS 加固指南](public-https-hardening.md)，结合 `deploy/public-edge/` 中的 Caddy/FRP/CrowdSec 示例使用 `deploy/compose.public-edge.yaml`。设置规范 HTTPS origin、可信代理 CIDR、安全 Cookie 和显式 Host/Origin allowlist，然后运行 `npm run public-edge:check`。FNS 注册与管理保持私有；公网 FNS 主机只暴露经过审核的精确协议 allowlist。这里的模板仅做静态检查，未在 Docker 中运行，也不代表真实公网部署已通过验收。
 
-## FNS-native source workflow
+## FNS 原生来源工作流
 
-1. In a test vault, use the FNS 3.7.2 companion client or API with an isolated
-   FNS account to create synthetic Markdown files and attachments.
-2. Source files need stable frontmatter IDs, title, type, access scopes,
-   `appliesTo`, and explicit attachment references. Keep paths out of reserved
-   tool directories such as `.obsidian`, `.trash`, and `node_modules`.
-3. From an authenticated reviewer session, request an FNS synchronization, or:
+1. 在测试 vault 中使用 FNS 3.7.2 配套客户端或 API 以及隔离 FNS 账户创建合成 Markdown 文件和附件。
+2. 来源文件需要稳定的 frontmatter ID、标题、类型、访问范围、`appliesTo` 和显式附件引用。避免将路径放入 `.obsidian`、`.trash`、`node_modules` 等保留工具目录。
+3. 在已认证的 reviewer 会话中请求 FNS 同步，或执行：
 
    ```sh
    docker compose $COMPOSE_FILES exec callerwiki node src/server.ts fns-sync --data /data
    ```
 
-4. Verify through a read-only MCP token that only in-scope knowledge is
-   returned. FNS attachment writes and offline merges do not provide a strong
-   cross-client revision lock, so avoid concurrent editing of the same
-   attachment or note.
+4. 使用只读 MCP token 验证只返回访问范围内知识。FNS 附件写入和离线合并不提供强跨客户端修订锁，因此避免并发编辑同一附件或笔记。
 
-FNS companion-client behavior, WebSocket/offline merging, and attachment
-conflict handling have not been executed by this candidate's tests.
+本次候选发布的测试尚未执行 FNS 配套客户端行为、WebSocket/离线合并和附件冲突处理。
 
-## Backup, verification, and restore
+## 备份、验证与恢复
 
-### Backup boundary
+### 备份边界
 
-- Stop CallerWiki and FNS, or use an atomic storage snapshot. The backup tool
-  refuses when a CallerWiki lock is held; it is not a hot-backup tool.
-- CallerWiki backups include `vault/`, `.callerwiki-state/` (authentication
-  hashes, candidates, review state, source/item history, attachment blobs), and
-  other sensitive runtime state. The manifest records only relative path, byte
-  count, and SHA-256. The backup itself needs restricted storage.
-- FNS configuration and storage are a separate authority: after stopping FNS,
-  preserve `fns/config`, `fns/storage`, the FNS signing keys, and the protected
-  service token according to FNS's own procedures. Include FNS-persisted files
-  such as `.server_uuid`; follow upstream documentation for the complete set.
-  Do not treat a CallerWiki backup as an FNS backup.
+- 停止 CallerWiki 与 FNS，或使用原子存储快照。CallerWiki 锁被持有时备份工具会拒绝；它不是热备份工具。
+- CallerWiki 备份包含 `vault/`、`.callerwiki-state/`（认证哈希、候选、审核状态、来源/知识项历史、附件 blob）以及其他敏感运行期状态。manifest 只记录相对路径、字节数和 SHA-256。备份本身也需要受限存储。
+- FNS 配置与存储是独立权威：停止 FNS 后，按 FNS 自身流程保留 `fns/config`、`fns/storage`、FNS 签名密钥和受保护 service token。同时包含 `.server_uuid` 等 FNS 持久化文件；完整文件集合以上游文档为准。不要把 CallerWiki 备份当作 FNS 备份。
 
-From `deploy/` with the stack stopped:
+在栈停止后，于 `deploy/` 执行：
 
 ```sh
 install -d -m 0700 -o 10001 -g 10001 backup restore
@@ -249,7 +172,7 @@ docker compose $COMPOSE_FILES run --rm --no-deps --entrypoint node \
 sudo tar -C . -czf "backup/fns-<timestamp>.tgz" fns/config fns/storage
 ```
 
-### Verify and restore an isolated copy
+### 验证并恢复到隔离副本
 
 ```sh
 docker compose $COMPOSE_FILES run --rm --no-deps --entrypoint node \
@@ -261,53 +184,24 @@ docker compose $COMPOSE_FILES run --rm --no-deps --entrypoint node \
   scripts/backup.ts restore --backup "/backup/callerwiki-<timestamp>" --data /restore
 ```
 
-The restore tool writes only to a new or empty directory and rejects
-overwrites, manifest entries not covered by verification, symlinks, traversal,
-and hash mismatches. After restoring, start an isolated service and run
-`fns-sync`, health checks, an owner login, candidate/item checks, attachment
-checks, and a read-only query before replacing a live volume.
+恢复工具只写入新建或空目录，拒绝覆盖、未被验证覆盖的 manifest 条目、符号链接、路径穿越和哈希不匹配。恢复后，先启动隔离服务并运行 `fns-sync`、健康检查、owner 登录、候选/知识项检查、附件检查和只读查询，再替换现有卷。
 
-FNS restore is a separate operation: with FNS stopped, restore `fns/config` and
-`fns/storage` into empty directories, correct ownership to 10001:10001 and
-owner-only modes, start only FNS, check its health, and verify the vault,
-revisions, and attachments through an FNS account/service token. Only then
-start CallerWiki.
+FNS 恢复是独立操作：停止 FNS 后，把 `fns/config` 与 `fns/storage` 恢复到空目录，修正所有权为 10001:10001 并设置仅属主权限，只启动 FNS，检查健康，再通过 FNS 账户/service token 验证 vault、修订与附件。完成这些步骤后才启动 CallerWiki。
 
-An older CallerWiki backup may contain knowledge that was later withdrawn.
-Restoring it does not republish FNS history and must not automatically make
-withdrawn items live again. Review the restored review state against the
-current FNS authority and explicitly withdraw anything that should remain
-withdrawn.
+较早的 CallerWiki 备份可能包含后来已撤回的知识。恢复它不会重新发布 FNS 历史，也不得自动让已撤回知识项重新生效。请对照当前 FNS 权威来源检查恢复后的审核状态，并显式撤回应保持撤回的内容。
 
-## Upgrade and rollback
+## 升级与回滚
 
-1. Record the current Git revision, image ID/digest, FNS image tag and digest,
-   and a verified backup. Keep the previous caller image available.
-2. Build the caller-only image. The default build must not run npm or contain
-   a compiler runtime. Add a server-side compiler only by reviewing terms and
-   mounting a separately supplied runtime with `compose.compiler.yaml`.
-3. Start the new stack, check `ps`, liveness/readiness, MCP `tools/list`, and a
-   minimal read-only query. Upgrade FNS separately with a fixed tag/digest,
-   upstream migration notes, and a verified FNS backup; never downgrade a
-   database in place.
-4. On failure, stop the service, restore the previous image and a compatible
-   data backup, then verify again. Do not re-publish withdrawn items from
-   `itemVersions`; preserve tombstones and audit history.
+1. 记录当前 Git revision、镜像 ID/digest、FNS 镜像 tag 与 digest，以及已验证备份。保留上一 caller 镜像。
+2. 构建 caller-only 镜像。默认构建不得运行 npm，也不得包含编译器运行时。只有经过条款审查后，才通过挂载单独提供的运行时和 `compose.compiler.yaml` 添加服务器端编译器。
+3. 启动新栈，检查 `ps`、存活/就绪、MCP `tools/list` 和最小只读查询。FNS 使用固定 tag/digest、上游迁移说明和已验证 FNS 备份单独升级；绝不原地降级数据库。
+4. 失败时停止服务，恢复上一镜像和兼容数据备份，然后重新验证。不要从 `itemVersions` 重新发布已撤回知识项；保留墓碑和审计历史。
 
-## Credential rotation and health
+## 凭据轮换与健康状态
 
-- To rotate the FNS service token, issue a new minimal token in FNS, update the
-  owner-only `secrets/fns_token`, and recreate the `callerwiki` service. Check
-  readiness and a synthetic read/write only; then revoke the old token.
-  `secrets/bootstrap_password` is only for one-time owner bootstrap/token
-  issuance, not an FNS token. Use distinct secrets for the FNS account and the
-  CallerWiki owner.
-- To change a private host or origin, edit only the explicit allowlists and
-  `CALLERWIKI_SECURE_COOKIES` in `.env`, recreate `callerwiki`, and test a wrong
-  Host (421) and wrong Origin (403). Never replace an allowlist with a wildcard.
-- Liveness is `/api/health/live`. Readiness is `/api/health/ready`. The UI's
-  maintenance panel reads compiler status and must continue to say that caller
-  MCP works when the optional server compiler is absent.
+- 轮换 FNS service token：在 FNS 签发新的最小 token，更新仅属主可访问的 `secrets/fns_token`，重建 `callerwiki` 服务。检查就绪状态和一次合成读写，然后撤销旧 token。`secrets/bootstrap_password` 只用于一次性 owner 引导/token 签发，不是 FNS token。为 FNS 账户和 CallerWiki owner 使用不同 secret。
+- 修改私有主机或 origin：只调整 `.env` 中的显式 allowlist 和 `CALLERWIKI_SECURE_COOKIES`，重建 `callerwiki`，并测试错误 Host（421）与错误 Origin（403）。绝不用通配符替换 allowlist。
+- 存活端点为 `/api/health/live`，就绪端点为 `/api/health/ready`。UI 维护面板读取编译器状态；可选服务器编译器缺失时，必须继续明确显示调用方 MCP 仍可用。
 
 ```sh
 export CALLERWIKI_BASE="https://<private-wiki-host>"
@@ -320,42 +214,25 @@ curl -fsS "$CALLERWIKI_BASE/mcp" \
   --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-See [the caller MCP guide](caller-mcp.md) for client configuration and
-[the credential inventory guide](credential-inventory.md) for the secret-free
-reference schema.
+客户端配置见[调用方 MCP 指南](caller-mcp.md)，无秘密引用 schema 见[凭据清单指南](credential-inventory.md)。
 
-## Optional server compiler
+## 可选服务器编译器
 
-The source adapter can invoke a separately installed
-`llm-wiki-compiler@1.8.0` when an operator supplies it at
-`compiler-runtime/node_modules/llm-wiki-compiler`. No manifest, lockfile,
-dependency tree, SDK, or compiler image is included. Review all upstream and
-transitive license terms before installing it.
+当运维人员提供已单独安装的 `llm-wiki-compiler@1.8.0` 时，源码适配器可以调用它，位置为 `compiler-runtime/node_modules/llm-wiki-compiler`。本仓库不包含 manifest、lockfile、依赖树、SDK 或编译器镜像。安装前请审查全部上游及传递依赖许可证条款。
 
-If the maintainer approves that use, set the compiler variables and key file,
-install the CLI outside version control, and mount the runtime read-only with
-the optional overlay:
+如果维护者批准使用，请设置编译器变量与 key 文件，在版本控制之外安装 CLI，并借助可选 overlay 只读挂载运行时：
 
 ```sh
 CALLERWIKI_COMPILER_RUNTIME_DIR=../compiler-runtime \
   docker compose -f compose.yaml -f compose.fns.yaml -f compose.compiler.yaml up -d --build
 ```
 
-The compiler overlay must keep loopback-only port publication and require
-explicit per-revision consent. Removing the overlay and its environment must
-leave the caller workflow working with an explicit compiler-unavailable state.
+编译器 overlay 必须保持仅回环端口发布，并要求逐修订显式同意。移除 overlay 及其环境变量后，调用方工作流必须仍可使用，并显式显示编译器不可用状态。
 
-## Unverified items and limitations
+## 未验证项与限制
 
-- The repository does not claim a real Docker build, Compose runtime, FNS
-  container run, Linux package install, TLS proxy, or FNS digest verification.
-  Its deployment tests are static and use synthetic data.
-- Private DNS, firewall rules, certificate management, reverse proxy headers,
-  real FNS accounts/vaults/service tokens, and real third-party MCP clients
-  require independent verification.
-- FNS companion-client WebSocket/offline merge and attachment last-write-wins
-  behavior remain upstream limitations. Avoid concurrent edits.
-- A restored backup can contain state that was later withdrawn; reconciliation
-  against the current FNS authority is required.
-- The optional compiler's licensing and external runtime remain a release
-  decision, not a cleared dependency of this candidate.
+- 本仓库不声称完成过真实 Docker 构建、Compose 运行时、FNS 容器运行、Linux 包安装、TLS 代理或 FNS digest 验证。部署测试为静态测试并使用合成数据。
+- 私有 DNS、防火墙规则、证书管理、反向代理请求头、真实 FNS 账户/vault/service token 以及真实第三方 MCP 客户端都需要独立验证。
+- FNS 配套客户端 WebSocket/离线合并和附件 last-write-wins 行为仍属于上游限制。避免并发编辑。
+- 恢复的备份可能包含后来被撤回的状态；必须与当前 FNS 权威来源对账。
+- 可选编译器许可证与外部运行时仍是发布决定，不是本候选发布已清理的依赖。

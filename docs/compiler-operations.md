@@ -1,142 +1,82 @@
-# Optional External Compiler Integration
+# 可选外部编译器集成
 
-CallerWiki's optional compiler adapter can send explicitly approved source
-revisions to a separately supplied `llm-wiki-compiler` 1.8.0 CLI and turn its
-review output into pending knowledge candidates. It is not required for the
-default caller-model workflow.
+CallerWiki 的可选编译器适配器可以把明确批准的来源修订交给部署方单独提供的 `llm-wiki-compiler` 1.8.0 CLI，并将其审核输出转换为待审知识候选。默认调用方模型工作流不需要它。
 
-This repository does **not** bundle or install the upstream compiler, its
-package lockfile, its dependency tree, any SDK, or a compiler container image.
-The adapter code is original to this project; the upstream CLI is an external
-dependency that an operator must obtain and review independently. The upstream
-package is MIT, but its dependency graph contains components with separate or
-proprietary terms. Complete that licensing review before installing or
-redistributing it. See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+本仓库**不**打包或安装上游编译器、package lockfile、依赖树、任何 SDK 或编译器容器镜像。适配器代码由本项目编写；上游 CLI 是运维人员必须独立获取并审查的外部依赖。上游包采用 MIT，但其依赖关系图包含采用独立或专有条款的组件。安装或再分发前必须完成许可证审查。参见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
-## Runtime location
+## 运行时位置
 
-By default the adapter looks for:
+默认情况下，适配器查找：
 
 ```text
 compiler-runtime/node_modules/llm-wiki-compiler/package.json
 compiler-runtime/node_modules/llm-wiki-compiler/dist/cli.js
 ```
 
-The package must identify itself as `llm-wiki-compiler` at version `1.8.0`.
-An operator can supply the CLI path explicitly with
-`CALLERWIKI_COMPILER_CLI_PATH`. The optional Compose overlay mounts a
-user-supplied compiler-runtime directory read-only at
-`/app/compiler-runtime`; it does not build or download one.
+该包必须声明自身为 `llm-wiki-compiler` 且版本为 `1.8.0`。运维人员可以用 `CALLERWIKI_COMPILER_CLI_PATH` 显式提供 CLI 路径。可选 Compose overlay 会把用户提供的 compiler-runtime 目录只读挂载到 `/app/compiler-runtime`；它不会自行构建或下载运行时。
 
-Never commit `node_modules/`, a locally generated lockfile, or an upstream
-runtime directory. If this location is absent, the compiler is reported as
-unavailable and production compilation returns a stable configuration error.
-It never silently falls back to the deterministic mock compiler or to a
-server-side model without configuration.
+绝不要提交 `node_modules/`、本地生成的 lockfile 或上游运行时目录。如果该位置缺失，编译器会报告为不可用，生产编译返回稳定的配置错误。它绝不会在缺少配置时静默回退到确定性 mock 编译器或服务器端模型。
 
-## Configuration
+## 配置
 
-The adapter reads only its own `CALLERWIKI_COMPILER_*` variables from the
-server process environment:
+适配器只从服务器进程环境读取自身的 `CALLERWIKI_COMPILER_*` 变量：
 
-| Variable | Required | Behavior |
+| 变量 | 必填 | 行为 |
 |---|---|---|
-| `CALLERWIKI_COMPILER_PROVIDER` | yes | Only `anthropic` is accepted |
-| `CALLERWIKI_COMPILER_MODEL` | yes | Operator-selected model identifier |
-| `CALLERWIKI_COMPILER_BASE_URL` | yes | Provider-compatible endpoint; public addresses require HTTPS; no embedded credentials, query, or fragment |
-| `CALLERWIKI_COMPILER_API_KEY_FILE` | yes | Owner-only regular secret file; no inline key variable; POSIX mode must be 0600 and symlinks are rejected |
-| `CALLERWIKI_COMPILER_CLI_PATH` | no | Explicit path to the external 1.8.0 CLI |
-| `CALLERWIKI_COMPILER_TIMEOUT_MS` | no | Hard per-run timeout, default 120000 ms |
-| `CALLERWIKI_COMPILER_MAX_SOURCES` | no | Maximum approved sources per run, default 16 |
-| `CALLERWIKI_COMPILER_MAX_SOURCE_BYTES` | no | Maximum normalized bytes per source |
-| `CALLERWIKI_COMPILER_MAX_TOTAL_BYTES` | no | Maximum total approved bytes |
-| `CALLERWIKI_COMPILER_WORK_DIR` | no | Temporary work root; cleaned after each run |
+| `CALLERWIKI_COMPILER_PROVIDER` | 是 | 只接受 `anthropic` |
+| `CALLERWIKI_COMPILER_MODEL` | 是 | 运维人员选择的模型标识符 |
+| `CALLERWIKI_COMPILER_BASE_URL` | 是 | provider 兼容端点；公网地址必须使用 HTTPS；不得包含内嵌凭据、query 或 fragment |
+| `CALLERWIKI_COMPILER_API_KEY_FILE` | 是 | 仅属主可访问的普通 secret 文件；不支持内联 key 变量；POSIX 权限必须为 0600，且拒绝符号链接 |
+| `CALLERWIKI_COMPILER_CLI_PATH` | 否 | 外部 1.8.0 CLI 的显式路径 |
+| `CALLERWIKI_COMPILER_TIMEOUT_MS` | 否 | 每次运行的硬超时，默认 120000 毫秒 |
+| `CALLERWIKI_COMPILER_MAX_SOURCES` | 否 | 每次运行最多允许的来源数，默认 16 |
+| `CALLERWIKI_COMPILER_MAX_SOURCE_BYTES` | 否 | 每篇来源规范化后的最大字节数 |
+| `CALLERWIKI_COMPILER_MAX_TOTAL_BYTES` | 否 | 全部批准来源的最大总字节数 |
+| `CALLERWIKI_COMPILER_WORK_DIR` | 否 | 临时工作根目录；每次运行后清理 |
 
-Use a credential issued for this endpoint, not a user account password, an FNS
-token, or a credential copied from another client. Error messages contain
-stable codes and numeric details; they do not echo upstream messages, prompts,
-paths, or the key.
+应使用专门为该端点签发的凭据，不要使用用户账户密码、FNS token 或从其他客户端复制的凭据。错误消息只包含稳定错误码和数值详情，不回显上游消息、提示词、路径或 key。
 
-## Explicit egress consent
+## 显式出站同意
 
-Configuration makes the feature available; it does not approve any source for
-egress.
+配置只使功能可用，并不批准任何来源出站。
 
-1. A reviewer opens the compile panel. It lists current readable sources with
-   document IDs, revisions, path/scope metadata, and policy reasons. It does
-   not return source bodies, prompts, or credentials.
-2. Only locally eligible sources can be selected. Sources with a suspected
-   credential, a suspected prompt injection, no usable scope, or excessive
-   size are shown as excluded with stable reason codes. The check is repeated
-   when consent is stored and immediately before compilation.
-3. The reviewer confirms specific `docId@revision` pairs. Consent is bound to
-   the source review, provider, model, and endpoint fingerprint.
-4. Editing, deleting, or narrowing a source invalidates that consent. A model
-   or endpoint change also invalidates it. Compilation then fails with a
-   consent-stale/configuration-mismatch error and no provider request occurs.
-5. Revoking consent blocks future egress but does not delete already published
-   knowledge. Withdraw published knowledge separately.
+1. reviewer 打开编译面板。面板列出当前可读来源及其文档 ID、修订、路径/范围元数据与策略原因，不返回来源正文、提示词或凭据。
+2. 只有本地策略判定合格的来源才能被选中。疑似包含凭据、疑似提示注入、没有可用访问范围或体积过大的来源会显示为排除项并给出稳定原因码。保存同意时和编译前都会再次检查。
+3. reviewer 确认具体的 `docId@revision` 对。同意绑定到来源审核、provider、模型和端点指纹。
+4. 编辑、删除或缩小来源访问范围会使该同意失效。模型或端点变化也会使其失效。此时编译会以同意过期或配置不匹配错误失败，不发出任何 provider 请求。
+5. 撤销同意会阻止后续出站，但不会删除已经发布的知识。已发布知识需要单独撤回。
 
-The API uses the existing reviewer session and CSRF/origin rules:
+API 使用现有 reviewer 会话以及 CSRF/Origin 规则：
 
 - `GET /api/compiler/status`
-- `POST /api/compiler/consent` with `{ "sources": [{ "docId", "revision" }] }`
+- `POST /api/compiler/consent`，请求体为 `{ "sources": [{ "docId", "revision" }] }`
 - `POST /api/compiler/consent/revoke`
 - `POST /api/compiler/dry-run`
 - `POST /api/compile`
 - `POST /api/compiler/cancel`
 
-The maintenance CLI has matching local commands (`compiler-status`,
-`compiler-consent`, `compiler-dry-run`, `compiler-compile`,
-`compiler-cancel`, and `compiler-revoke-consent`). Local `--principal` values
-are synthetic demo identities, not production authentication. The real
-production entry point is the authenticated reviewer session/API.
+本地维护 CLI 提供对应命令（`compiler-status`、`compiler-consent`、`compiler-dry-run`、`compiler-compile`、`compiler-cancel` 和 `compiler-revoke-consent`）。本地 `--principal` 只是合成 demo 身份，不是生产认证。真实生产入口是经过认证的 reviewer 会话/API。
 
-## Run staging and candidate handling
+## 运行暂存与候选处理
 
-Each run creates an isolated temporary directory. Only the approved,
-normalized Markdown copies and fixed compiler guard instructions are placed
-in the project input. Attachments are not sent. The child process:
+每次运行都会创建隔离的临时目录。只有已批准、规范化后的 Markdown 副本和固定的编译器防护指令会进入项目输入；附件不会发送。子进程：
 
-- receives an explicit argument vector and a minimal environment;
-- does not inherit unrelated user credentials, provider keys, or profiles;
-- has a hard timeout and can be cancelled;
-- has its temporary project removed after success, failure, cancellation, or
-  timeout.
+- 接收显式参数数组和最小环境；
+- 不继承无关的用户凭据、供应商 key 或 profile；
+- 有硬超时并可取消；
+- 在成功、失败、取消或超时后清理临时项目。
 
-The adapter reads only the upstream candidate JSON. A live wiki page emitted
-by the upstream tool is rejected rather than imported. Candidate citations
-must resolve to an approved source revision, current line range, and matching
-quote hash; evidence from YAML frontmatter, unknown sources, or out-of-range
-lines causes quarantine. Multi-source candidates use the strict intersection of
-source scopes and require identical `appliesTo` values.
+适配器只读取上游候选 JSON。上游工具生成的 live wiki 页面会被拒绝，不会导入。候选引用必须解析到已批准来源修订、当前行范围和匹配的引用哈希；来自 YAML frontmatter、未知来源或越界行的证据会导致隔离。多来源候选采用来源范围的严格交集，并要求 `appliesTo` 完全相同。
 
-The deterministic mock compiler remains separate. A successful external run
-produces pending candidates with an upstream engine marker, model/provenance
-metadata, checks, and possible quarantine reasons. A reviewer must approve each
-candidate through the normal review path; compilation never writes published
-items directly. If an approved source revision is compiled and a previously
-supported concept disappears, the adapter may propose a withdrawal candidate,
-which also requires review.
+确定性 mock 编译器保持独立。成功的外部运行会生成带上游引擎标记、模型/来源元数据、检查结果和可能隔离原因的待审候选。每个候选都必须经过正常审核路径由 reviewer 批准；编译绝不会直接写入已发布知识项。如果已批准的来源修订编译完成后，原先支持的概念消失，适配器可以提议撤回候选，同样需要审核。
 
-## Status, cancellation, and recovery
+## 状态、取消与恢复
 
-Run records move through `running`, `succeeded`, `failed`, `cancelled`, and
-`dry-run` states with stable error codes. Dry-run validates the plan without a
-provider request. Cancellation aborts the child and imports no partial output.
-A second active compile in the same process is rejected; use one writer per
-data directory. A source or consent mismatch must be resolved by re-reading
-and re-consenting, not by retrying a stale job.
+运行记录会在 `running`、`succeeded`、`failed`、`cancelled` 和 `dry-run` 状态之间变化，并带有稳定错误码。试运行只验证计划，不请求 provider。取消会终止子进程且不导入部分输出。同一进程内第二个活动编译会被拒绝；每个数据目录只使用一个写入方。来源或同意不匹配必须通过重新读取、重新同意解决，不能重试过期任务。
 
-## Limitations
+## 限制
 
-- Only the configured `anthropic`-compatible endpoint is supported. Real model
-  quality, cost, rate limits, and provider compatibility are not proven by
-  loopback synthetic tests.
-- No embeddings, semantic search, arbitrary tool calls, or live wiki import is
-  implemented.
-- The prompt-injection and credential checks are conservative heuristics, not
-  complete classifiers. Human review remains the release gate.
-- The optional Compose overlay has been checked by static tests only in this
-  candidate; a real Docker/Linux build with a user-supplied runtime requires
-  independent verification.
+- 只支持配置的 `anthropic` 兼容端点。回环合成测试不能证明真实模型质量、成本、限速或供应商兼容性。
+- 编译器集成本身不实现嵌入、语义搜索、任意工具调用或实时 wiki 导入；仓库可选的混合检索是独立能力，见[混合检索指南](hybrid-retrieval.md)。
+- 提示注入与凭据检查是保守启发式方法，不是完整分类器。人工审核仍是发布门禁。
+- 本次候选发布中，可选 Compose overlay 只经过静态测试；带用户提供运行时的真实 Docker/Linux 构建仍需独立验证。

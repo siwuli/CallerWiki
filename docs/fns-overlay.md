@@ -1,54 +1,42 @@
-# Optional FNS 3.7.2 Compose Overlay
+# 可选 FNS 3.7.2 Compose Overlay
 
-The `deploy/compose.fns.yaml` overlay adds a separately managed
-`haierkeys/fast-note-sync-service` 3.7.2 container to the loopback-only
-CallerWiki stack. It is optional. The base caller-only Compose stack and the
-caller MCP workflow do not require it.
+`deploy/compose.fns.yaml` overlay 会把独立管理的 `haierkeys/fast-note-sync-service` 3.7.2 容器加入仅回环访问的 CallerWiki 栈。它是可选组件；基础 caller-only Compose 栈和调用方 MCP 工作流都不依赖它。
 
-The FNS project is Apache-2.0 licensed and is not vendored here. Review the
-upstream source and license, then supply the upstream configuration yourself.
-See [the integration notes](../integration/fns/README.md).
+FNS 项目采用 Apache-2.0 许可证，不内嵌在本仓库中。请审查上游源码和许可证，然后自行提供上游配置。参见[集成说明](../integration/fns/README.md)。
 
-## Prerequisites
+## 前提条件
 
-- Linux with Docker Engine and Compose v2.
-- Node.js 24 or newer on the host for the config renderer.
-- The upstream FNS 3.7.2 `config/config.yaml` stored outside Git.
-- A private TLS reverse proxy or VPN if access is needed beyond loopback.
-- No real notes in the test vault.
+- 带 Docker Engine 和 Compose v2 的 Linux 主机。
+- 宿主机上有 Node.js 24 或更高版本，用于运行配置渲染器。
+- 存放在 Git 之外的上游 FNS 3.7.2 `config/config.yaml`。
+- 如需要从回环之外访问，准备私有 TLS 反向代理或 VPN。
+- 测试 vault 中不含真实笔记。
 
-The overlay fixes the FNS image tag to `3.7.2`. It does not pin an image digest
-because digest selection is a deployment-owner decision; record and verify the
-digest before using the image in a sensitive environment.
+overlay 将 FNS 镜像 tag 固定为 `3.7.2`。它没有固定镜像 digest，因为 digest 选择属于部署方决定；在敏感环境中使用镜像前，请记录并验证 digest。
 
-## Prepare directories and secrets
+## 准备目录与 secret
 
-From `deploy/`:
+在 `deploy/` 下执行：
 
 ```sh
 umask 077
 install -d -m 0700 secrets fns/config fns/storage
 ```
 
-The container examples run as UID/GID 10001 and require an owner-only secret
-file for the FNS service token. Create the file through your secret-management
-process; do not echo the value into shell history, logs, or the repository.
-The host file should be mode 0600 and readable by UID 10001.
+容器示例以 UID/GID 10001 运行，并要求为 FNS service token 提供仅属主可访问的 secret 文件。请通过你的 secret 管理流程创建该文件，不要把值回显到 shell 历史、日志或仓库中。宿主机文件权限应为 0600，且 UID 10001 可读。
 
-Copy `.env.example` to `.env` and adapt at least:
+将 `.env.example` 复制为 `.env`，至少调整：
 
 - `CALLERWIKI_FNS_URL=http://fns:9000`
-- `CALLERWIKI_FNS_VAULT=<the one vault you create in FNS>`
-- `CALLERWIKI_ALLOWED_HOSTS` and `CALLERWIKI_ALLOWED_ORIGINS` for the explicit
-  private host names you use
-- `CALLERWIKI_SECURE_COOKIES=1` only after a trusted TLS terminator is verified
+- `CALLERWIKI_FNS_VAULT=<你在 FNS 中创建的唯一 vault>`
+- `CALLERWIKI_ALLOWED_HOSTS` 与 `CALLERWIKI_ALLOWED_ORIGINS`，填写你实际使用的私有主机名
+- 只有在可信 TLS 终止层经过验证后才设置 `CALLERWIKI_SECURE_COOKIES=1`
 
-Do not write an FNS token or owner password into `.env`.
+不要把 FNS token 或 owner 密码写入 `.env`。
 
-## Bootstrap FNS once
+## 一次性引导 FNS
 
-1. Render a deterministic local config with generated signing keys. Use an
-   output path under `deploy/fns/config/`, which is ignored by Git:
+1. 渲染带有新生成签名密钥的确定性本地配置。输出路径放在被 Git 忽略的 `deploy/fns/config/` 下：
 
    ```sh
    node ../integration/fns/render-config.mjs \
@@ -57,11 +45,9 @@ Do not write an FNS token or owner password into `.env`.
      --registration enabled
    ```
 
-   The renderer refuses unknown-upstream fields and fails if required fields
-   are missing. It reuses existing generated signing keys on later runs and
-   never prints them.
+   渲染器拒绝未知上游字段，并在缺少必填字段时失败。后续运行会复用已有生成签名密钥，绝不打印密钥。
 
-2. Start only FNS and check its loopback health endpoint:
+2. 只启动 FNS 并检查其回环健康端点：
 
    ```sh
    docker compose -f compose.yaml -f compose.fns.yaml up -d --no-deps fns
@@ -69,19 +55,11 @@ Do not write an FNS token or owner password into `.env`.
    curl -fsS http://127.0.0.1:19000/api/health
    ```
 
-3. Use the FNS 3.7.2 management interface through a loopback or private path to
-   create a dedicated automation account, one production vault, and a manual
-   service token. Do not use a login token. Grant only the target vault and the
-   minimal read/write permissions described in
-   [the FNS guide](fns-operations.md). Store the token in the protected file
-   read by `CALLERWIKI_FNS_TOKEN_FILE`.
+3. 通过回环或私有路径使用 FNS 3.7.2 管理界面，创建专用自动化账户、一个生产 vault 和手动 service token。不要使用登录 token。只授予目标 vault 和 [FNS 指南](fns-operations.md) 所述最小读写权限。将 token 保存到受保护的 secret 文件，供 `CALLERWIKI_FNS_TOKEN_FILE` 读取。
 
-   If the selected FNS version's management UI requires an extra port, expose
-   it temporarily only to loopback or a private proxy, then close it and
-   recreate FNS after bootstrap. Never publish the management UI publicly.
+   如果所选 FNS 版本的管理界面需要额外端口，请仅临时发布到回环或私有代理，完成引导后关闭端口并重建 FNS。绝不要公开管理界面。
 
-4. Disable registration while retaining the generated signing keys, then
-   recreate only FNS:
+4. 在保留生成签名密钥的情况下关闭注册，然后只重建 FNS：
 
    ```sh
    node ../integration/fns/render-config.mjs \
@@ -92,10 +70,9 @@ Do not write an FNS token or owner password into `.env`.
    curl -fsS http://127.0.0.1:19000/api/health
    ```
 
-## Start the stack
+## 启动栈
 
-Initialize the CallerWiki owner once using the bootstrap command and secret
-file, then start the callers-only container and FNS:
+先使用引导命令和 secret 文件初始化一次 CallerWiki owner，然后启动 caller-only 容器与 FNS：
 
 ```sh
 docker compose -f compose.yaml -f compose.fns.yaml run --rm --no-deps \
@@ -107,24 +84,14 @@ docker compose -f compose.yaml -f compose.fns.yaml up -d --build
 curl -fsS http://127.0.0.1:8787/api/health/ready
 ```
 
-The `team:*` values are examples and should be replaced with your own scopes.
-`auth-bootstrap` refuses to run again after an owner exists. Readiness requires
-an initialized owner and a successful initial FNS synchronization.
+`team:*` 只是示例，应替换为你自己的访问范围。已有 owner 后，`auth-bootstrap` 会拒绝再次执行。就绪状态要求 owner 已初始化且首次 FNS 同步成功。
 
-## Network and security boundaries
+## 网络与安全边界
 
-- FNS is published only on host loopback (`127.0.0.1:19000`). The app stays on
-  host loopback (`127.0.0.1:8787`). Do not bind either to a wildcard address or
-  use host networking.
-- The FNS overlay uses a separate internal network. FNS has no public network
-  and no outbound Internet path.
-- FNS data and config directories are host bind mounts owned by UID 10001 and
-  are ignored by Git. Back them up separately from CallerWiki state.
-- The FNS container runs read-only with dropped capabilities and a no-new-
-  privileges policy. Only the upstream service and a private proxy should be
-  able to reach its port.
-- Real FNS containers, TLS reverse proxies, companion clients, WebSocket sync,
-  attachment recovery, and digest pinning remain operator verification items;
-  the repository's tests only inspect configuration and synthetic fixtures.
+- FNS 只发布到宿主机回环地址（`127.0.0.1:19000`）；应用只发布到宿主机回环地址（`127.0.0.1:8787`）。不要把任一服务绑定到通配地址，也不要使用 host networking。
+- FNS overlay 使用独立内部网络。FNS 没有公网网络，也没有出站 Internet 路径。
+- FNS 数据和配置目录是属主为 UID 10001 的宿主机 bind mount，并被 Git 忽略。请与 CallerWiki 状态分开备份。
+- FNS 容器以只读根文件系统、移除 capabilities 和 no-new-privileges 策略运行。只有上游服务和私有代理应能访问其端口。
+- 真实 FNS 容器、TLS 反向代理、配套客户端、WebSocket 同步、附件恢复和 digest 固定仍需运维人员验证；仓库测试只检查配置和合成 fixture。
 
-See [the FNS integration guide](fns-operations.md) for token and sync rules.
+token 与同步规则参见 [FNS 集成指南](fns-operations.md)。
